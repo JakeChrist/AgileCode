@@ -283,6 +283,10 @@ class Workspace:
                 content = content.replace("\r\n", "\n").replace("\n", "\r\n")
         return self._save(target, content.encode(encoding), expected_hash, create=create)
 
+    def write_presentation(self, **args) -> dict:
+        from agilecode.adapters.presentations import write_presentation
+        return write_presentation(self, **args)
+
     def edit(self, path: str, expected_hash: str, replacements: list[dict]) -> dict:
         target = self.resolve(path, write=True)
         data = target.read_bytes()

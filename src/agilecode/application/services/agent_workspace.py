@@ -15,7 +15,8 @@ from agilecode.core.types import Conflict, NeedsReview, now
 
 
 WORKSPACE_OPERATIONS = {"write_file": "write", "edit_file": "edit",
-                        "move_path": "move", "delete_path": "delete"}
+                        "move_path": "move", "delete_path": "delete",
+                        "write_presentation": "write_presentation"}
 
 
 def _arguments(operation, args):
@@ -23,6 +24,9 @@ def _arguments(operation, args):
     if operation == "write_file":
         args.setdefault("expected_hash", None)
         args.setdefault("create", False)
+    elif operation == "write_presentation":
+        from agilecode.adapters.presentations import WritePresentationArgs
+        args = WritePresentationArgs.model_validate(args).model_dump(mode="json")
     elif operation == "edit_file":
         args["replacements"] = [{"expected_count": 1, **item} for item in args["replacements"]]
     return args

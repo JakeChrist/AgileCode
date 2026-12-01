@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -20,6 +19,9 @@ from agilecode.runtime.tool_factories import project_manager_tools, pm_tool_sett
 from .types import AgileCodeError, DataModel, Event, now, uid
 from agilecode.adapters.store import decode, encode
 from agilecode.adapters.workspace import Workspace
+from agilecode.adapters.presentations import inspect_presentation, render_pdf
+from agilecode.adapters.config_lock import atomic_bytes
+from agilecode.application.cancellation import owned_to_thread
 
 
 from agilecode.runtime.pm_tools import PM_SESSION_ID
@@ -59,6 +61,8 @@ class ProjectManager:
         self.root = app.storage / "project_manager"
         self.settings_path = self.root / "settings.json"
         self.state_path = self.root / "state.json"
+        self._checkpoint_pdf_hash = None
+        self._checkpoint_render_lock = asyncio.Lock()
         self.settings = ProjectManagerSettings()
         self.profiles = app.profiles if hasattr(app, "profiles") else PMProfileLibrary(app.global_root)
         self.state: dict[str, Any] = {}
@@ -421,11 +425,15 @@ class ProjectManager:
                 "hardcoded software lifecycle stops or automatic ticket-step conditions. "
                 "When the appropriate review is ready, create a normal ticket with the appropriate "
                 "team and process to prepare a substantial technical slide presentation. "
-                "The finished, integrated ticket must deliver a Markdown presentation file in "
-                "the project repository, using a line containing only --- between slides. "
-                "Cover the engineering evidence and decisions appropriate to that review. "
-                "After the preparation ticket is Done, use begin_checkpoint_review with "
-                "the checkpoint name, ticket key, and repository-relative Markdown path. "
+                "The finished, integrated ticket must deliver a real editable .pptx presentation "
+                "in the project repository. Direct the team to use write_presentation to compose "
+                "native graphical slides with positioned elements, figures, diagrams, tables or "
+                "charts as appropriate, and speaker notes for the live briefing. Require the team to inspect the "
+                "result with read_presentation and render_presentation; do not substitute Markdown "
+                "or paginated prose for the deck. Cover the engineering evidence and decisions "
+                "appropriate to that review. After the preparation ticket is Done, use "
+                "read_presentation to inspect the deck and begin_checkpoint_review with the "
+                "checkpoint name, ticket key, and repository-relative .pptx path. "
                 "This pauses ticket work but keeps your conversation running. Give a proper "
                 "spoken-style briefing in the Project Manager conversation, answer questions, "
                 "explain each slide when the user advances it, and discuss concerns. "
@@ -715,9 +723,24 @@ class ProjectManager:
         path = (root / relative_path).resolve()
         if (not relative_path or Path(relative_path).is_absolute()
                 or not path.is_relative_to(root) or not path.is_file()
-                or path.suffix.lower() != ".md"):
-            raise AgileCodeError("Select an existing Markdown presentation inside the project repository.")
+                or path.suffix.lower() != ".pptx"):
+            raise AgileCodeError("Select an existing editable .pptx presentation inside the project repository.")
         return path
+
+    async def _render_checkpoint(self, path):
+        # The repository deck is authoritative. Only one derived PDF is cached
+        # in the existing PM runtime directory, never in the repository.
+        async with self._checkpoint_render_lock:
+            data = await owned_to_thread(path.read_bytes)
+            info = await owned_to_thread(inspect_presentation, data)
+            if not info["slide_count"]:
+                raise AgileCodeError("The presentation has no slides.")
+            pdf = self.root / "checkpoint-presentation.pdf"
+            if self._checkpoint_pdf_hash != info["hash"] or not pdf.is_file():
+                rendered = await render_pdf(data)
+                await owned_to_thread(atomic_bytes, pdf, rendered)
+                self._checkpoint_pdf_hash = info["hash"]
+            return {**info, "pdf_url": pdf.resolve().as_uri()}
 
     async def _begin_checkpoint_review(self, args, execution_id):
         checkpoint = args["checkpoint"]
@@ -729,9 +752,7 @@ class ProjectManager:
         if ticket["state"] != "Done":
             raise AgileCodeError("The presentation preparation ticket must be Done before the review begins.")
         path = self._checkpoint_presentation_file(args["presentation_path"])
-        markdown = path.read_text(encoding="utf-8")
-        if not markdown.strip():
-            raise AgileCodeError("The presentation file is empty.")
+        presentation = await self._render_checkpoint(path)
         paused = await self.app.execution_ops.pause_tickets()
         if paused["errors"]:
             raise AgileCodeError("Could not pause all ticket work: " + "; ".join(paused["errors"]))
@@ -742,10 +763,8 @@ class ProjectManager:
             "started": now(),
         }
         await self._change_state({"active_checkpoint": review})
-        opening_slide = next((slide.strip() for slide in re.split(
-            r"(?m)^ *--- *$", markdown) if slide.strip()), "")
         return {"review": review, "paused_tickets": paused["paused_tickets"],
-                "opening_slide": opening_slide,
+                "opening_slide": presentation["slides"][0],
                 "message": "Review started. Brief the opening slide and take stakeholder questions."}
 
     async def checkpoint_presentation(self):
@@ -753,7 +772,7 @@ class ProjectManager:
         if not review:
             raise AgileCodeError("No formal engineering review is active.")
         path = self._checkpoint_presentation_file(review["presentation_path"])
-        return {**review, "markdown": await asyncio.to_thread(path.read_text, encoding="utf-8")}
+        return {**review, **await self._render_checkpoint(path)}
 
     async def checkpoint_decision(self, decision: str):
         if decision not in {"go", "no_go"}:

@@ -54,6 +54,16 @@ Requirements:
 * A compatible language-model provider
 * PySide6 for the desktop interface
 
+Presentation authoring is available through the native `write_presentation`, `read_presentation`, and `render_presentation` tools. Editable slide decks use the `.pptx` format and are ordinary project files. Built-in ticket teams can author and inspect presentations; custom teams can select the new tools in the existing team tool settings. The Project Manager can read the finished presentation and its speaker notes.
+
+To render actual slides locally on Linux Mint or Ubuntu (including formal engineering checkpoint presentations), install:
+
+```bash
+sudo apt install libreoffice-impress poppler-utils
+```
+
+LibreOffice Impress renders the deck to PDF using an isolated temporary profile per conversion. Poppler renders individual slide images for the rendering tool. The desktop checkpoint viewer uses Qt PDF; no external window or browser is needed. Agents can request an image input with `render_presentation` only when the configured model accepts images; text-only agents can use the structured slide inspection tool.
+
 A locally hosted model is not required if an accessible compatible provider is available.
 
 Installation

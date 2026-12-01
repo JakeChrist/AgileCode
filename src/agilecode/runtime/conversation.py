@@ -729,6 +729,9 @@ class ConversationEngine:
         task = None
         stopped = False
         try:
+            if purpose == "conversation":
+                from .presentation_tools import attach_rendered_slides
+                messages = await attach_rendered_slides(self.store, session, messages)
             await self.store.insert("requests", {"id": request_id, "session_id": session, "model": profile.model or "",
                 "input": encode({"messages": messages, "tools": schemas, "budget": budget,
                     "profile": profile.model_dump(mode="json"), "input_version": version,

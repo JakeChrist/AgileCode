@@ -146,20 +146,20 @@ PROMPTS = [
 
 def standard_team() -> Team:
     common = [
-        "get_ticket", "list_files", "read_file", "code_search", "read_job_output", "read_artifact",
+        "get_ticket", "list_files", "read_file", "read_presentation", "render_presentation", "code_search", "read_job_output", "read_artifact",
         "git_command", "load_skill",
         "update_progress", "ask_user", "finish_step", "mcp_read_resource",
     ]
     code_tools = common + [
-        "write_file", "edit_file", "move_path", "delete_path",
+        "write_file", "edit_file", "write_presentation", "move_path", "delete_path",
         "run_command", "stop_job",
     ]
     vv_tools = common + [
-        "write_file", "edit_file", "run_command", "stop_job", "record_check",
+        "write_file", "edit_file", "write_presentation", "run_command", "stop_job", "record_check",
     ]
     reviewer_tools = common + ["run_command", "stop_job"]
-    planning_document_tools = common + ["write_file", "edit_file"]
-    planning_review_tools = ["get_ticket", "list_files", "read_file", "code_search", "write_file", "edit_file", "update_progress", "ask_user", "finish_step"]
+    planning_document_tools = common + ["write_file", "edit_file", "write_presentation"]
+    planning_review_tools = ["get_ticket", "list_files", "read_file", "read_presentation", "render_presentation", "code_search", "write_file", "edit_file", "write_presentation", "update_progress", "ask_user", "finish_step"]
     committer_tools = common + ["final_commit"]
 
     members = [
@@ -271,11 +271,11 @@ def requirements_engineering_team() -> Team:
     """Built-in systems requirements engineering team."""
 
     common = [
-        "get_ticket", "list_files", "read_file", "code_search", "read_job_output", "read_artifact",
+        "get_ticket", "list_files", "read_file", "read_presentation", "render_presentation", "code_search", "read_job_output", "read_artifact",
         "git_command", "load_skill",
         "update_progress", "ask_user", "finish_step", "mcp_read_resource",
     ]
-    deliverable_tools = common + ["write_file", "edit_file", "move_path", "delete_path"]
+    deliverable_tools = common + ["write_file", "edit_file", "write_presentation", "move_path", "delete_path"]
     vv_tools = deliverable_tools + ["run_command", "stop_job"]
 
     members = [
@@ -680,11 +680,11 @@ def systems_architecture_team() -> Team:
     """Built-in systems architecture team for project-level engineering design."""
 
     read_tools = [
-        "get_ticket", "list_files", "read_file", "code_search", "read_job_output", "read_artifact",
+        "get_ticket", "list_files", "read_file", "read_presentation", "render_presentation", "code_search", "read_job_output", "read_artifact",
         "git_command", "load_skill",
         "update_progress", "ask_user", "finish_step", "mcp_read_resource",
     ]
-    deliverable_tools = read_tools + ["write_file", "edit_file", "move_path", "delete_path"]
+    deliverable_tools = read_tools + ["write_file", "edit_file", "write_presentation", "move_path", "delete_path"]
     members = [
         TeamMember(
             id="systems-architect",

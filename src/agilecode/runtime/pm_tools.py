@@ -121,7 +121,7 @@ class BeginCheckpointReviewArgs(DataModel):
     checkpoint: Literal["SRR", "PDR", "CDR", "TRR", "SAR"]
     ticket: str = Field(min_length=1, description="Completed presentation preparation ticket key.")
     presentation_path: str = Field(
-        min_length=1, description="Repository-relative Markdown slide deck path, with --- between slides."
+        min_length=1, description="Repository-relative editable .pptx slide deck path."
     )
 
 

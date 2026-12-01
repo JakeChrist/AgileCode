@@ -114,6 +114,7 @@ class ProviderPool(DataModel):
 NATIVE_TOOL_NAMES = (
     "get_ticket", "list_files", "read_file", "code_search",
     "write_file", "edit_file", "move_path", "delete_path",
+    "write_presentation", "read_presentation", "render_presentation",
     "run_command", "read_job_output", "stop_job", "read_artifact",
     "git_command", "load_skill", "create_ticket",
     "update_progress", "record_check", "ask_user", "finish_step",

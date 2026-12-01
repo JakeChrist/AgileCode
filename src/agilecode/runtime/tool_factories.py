@@ -3,6 +3,7 @@ from __future__ import annotations
 from agilecode.adapters.workspace import Workspace
 from agilecode.runtime import tools as toolset
 from agilecode.runtime.tools import Tool, ToolManager, ListFilesTool, ReadFileTool, CodeSearchTool, LoadSkillTool, CreateTicketTool
+from agilecode.runtime.presentation_tools import WritePresentationTool, ReadPresentationTool, RenderPresentationTool
 from agilecode.runtime.pm_tools import PM_SESSION_ID
 from agilecode.runtime.pm_tools import EmptyArgs, TicketArgs, StepAttemptArgs, StepConversationArgs, TicketFileArgs, TicketFileListArgs, TicketNoteArgs, CancelTicketArgs, ArchiveTicketArgs, StartTicketArgs, ListTicketsArgs, EpicArgs, CreateEpicArgs, UpdateEpicArgs, CreateTicketArgs, EditTicketArgs, MoveTicketArgs, DependencyArgs, AnswerTicketArgs, PMStateArgs, BeginCheckpointReviewArgs, GitArgs, CallbackTool, ProjectGitCommandTool
 
@@ -29,6 +30,7 @@ def project_manager_tools(pm):
     tools: list[Tool] = [
         ListFilesTool(scope),
         ReadFileTool(scope),
+        ReadPresentationTool(scope),
         CodeSearchTool(scope, pm.app.git, lambda: pm.app.config.settings),
         ProjectGitCommandTool(pm.app.git),
         LoadSkillTool(pm.app.skills, pm._effective_skills()),
@@ -91,6 +93,9 @@ def ticket_tools(processor, step, ctx, runtime, *, wait, gate, commit):
         toolset.GetTicketTool(ctx.ticket),
         toolset.ListFilesTool(runtime.workspace),
         toolset.ReadFileTool(runtime.workspace),
+        ReadPresentationTool(runtime.workspace),
+        RenderPresentationTool(runtime.workspace, processor.store, ctx.ticket["id"]),
+        WritePresentationTool(runtime.workspace, runtime.write_lock, store=processor.store),
         toolset.CodeSearchTool(runtime.workspace, processor.git, processor.settings),
         toolset.WriteFileTool(runtime.workspace, runtime.write_lock, store=processor.store),
         toolset.EditFileTool(runtime.workspace, runtime.write_lock, store=processor.store),
@@ -142,8 +147,8 @@ def ticket_tools(processor, step, ctx, runtime, *, wait, gate, commit):
 
 def discussion_tools(app, discussion_id, session):
     scope = Workspace(app.root, app.root, app.global_root, read_limit=app.config.settings.file_read_page_bytes)
-    return ToolManager([ReadFileTool(scope), ListFilesTool(scope),
+    return ToolManager([ReadFileTool(scope), ReadPresentationTool(scope), ListFilesTool(scope),
         CodeSearchTool(scope, app.git, lambda: app.config.settings), LoadSkillTool(app.skills, ["*"]),
         CreateTicketTool(app.create_ticket, discussion_id)],
-        ["read_file", "list_files", "code_search", "load_skill", "create_ticket"],
+        ["read_file", "read_presentation", "list_files", "code_search", "load_skill", "create_ticket"],
         store=app.store, events=app.events, settings=lambda: app.config.settings, session_id=session)

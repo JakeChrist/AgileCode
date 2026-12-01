@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Pdf
 import QtCore
 import QtQuick.Window
 import AgileCode.Desktop 1.0
@@ -86,6 +87,7 @@ ApplicationWindow {
     ]
     property var pmSelectedCheckpoints: []
     property var checkpointSlides: []
+    property string checkpointPdfUrl: ""
     property int checkpointSlideIndex: 0
     property bool checkpointDecisionBusy: false
     property var pmSettings: ({mode: "restricted", provider_id: null, max_concurrent_tickets: 4, wait_for_current_tickets: false, answer_ticket_questions: true, uncertainty: "continue", allow_archive: false, allow_delete: false})
@@ -637,11 +639,6 @@ ApplicationWindow {
             .filter(function(option) { return selected.indexOf(option.id) >= 0; })
             .map(function(option) { return option.id; });
     }
-    function splitCheckpointSlides(markdown) {
-        return String(markdown || "").split(/^\s*---\s*$/m)
-            .map(function(slide) { return slide.trim(); })
-            .filter(function(slide) { return slide.length > 0; });
-    }
     function pmSkillOptions(globalOnly) {
         return skills.filter(function(record) {
             return !record.error && !record.overridden && (!globalOnly || record.scope === "global");
@@ -654,6 +651,7 @@ ApplicationWindow {
         var activeReview = pmState.active_checkpoint;
         if (activeReview && activeReview.started !== previousReview) {
             checkpointSlides = [];
+            checkpointPdfUrl = "";
             checkpointSlideIndex = 0;
             pmPanelExpanded = true;
             pmPanelLarge = true;
@@ -661,6 +659,7 @@ ApplicationWindow {
             request("pm_checkpoint_presentation");
         } else if (!activeReview && previousReview) {
             checkpointSlides = [];
+            checkpointPdfUrl = "";
             checkpointSlideIndex = 0;
         }
         var settingsData = data.settings || pmSettings;
@@ -982,7 +981,8 @@ ApplicationWindow {
             else if (action === "pm_checkpoint_presentation") {
                 var currentReview = root.pmState.active_checkpoint;
                 if (currentReview && currentReview.started === data.started) {
-                    root.checkpointSlides = root.splitCheckpointSlides(data.markdown);
+                    root.checkpointSlides = data.slides || [];
+                    root.checkpointPdfUrl = data.pdf_url || "";
                     root.checkpointSlideIndex = 0;
                 }
             }
@@ -1202,6 +1202,7 @@ ApplicationWindow {
                     }
                     Flickable {
                         id: boardScroller
+                        visible: !(root.pmState.active_checkpoint && root.pmPanelExpanded && root.pmPanelLarge)
                         Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 160
                         contentWidth: boardLanes.width; contentHeight: height
                         flickableDirection: Flickable.HorizontalFlick
@@ -1279,9 +1280,10 @@ ApplicationWindow {
                         id: boardProjectManagerPanel
                         objectName: "boardProjectManagerPanel"
                         Layout.fillWidth: true
+                        Layout.fillHeight: !!root.pmState.active_checkpoint && root.pmPanelExpanded && root.pmPanelLarge
                         Layout.minimumHeight: root.pmPanelExpanded ? 265 : 46
                         Layout.preferredHeight: root.pmPanelExpanded
-                            ? (root.pmPanelLarge ? Math.max(265, boardPage.height - 300)
+                            ? (root.pmPanelLarge ? Math.max(265, boardPage.height - (root.pmState.active_checkpoint ? 120 : 300))
                                                  : Math.min(root.pmPanelHeight, Math.max(265, boardPage.height - 350))) : 46
                         radius: 10
                         color: root.panel
@@ -1388,7 +1390,8 @@ ApplicationWindow {
                                     objectName: "pmCheckpointPresentation"
                                     visible: !!root.pmState.active_checkpoint
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: visible ? 255 : 0
+                                    Layout.preferredHeight: visible
+                                        ? (root.pmPanelLarge ? Math.max(220, boardProjectManagerPanel.height * 0.58) : 210) : 0
                                     radius: 8
                                     color: root.dark ? "#172a36" : "#edf3f7"
                                     border.color: root.borderColor
@@ -1415,16 +1418,35 @@ ApplicationWindow {
                                                 font.pixelSize: 12
                                             }
                                         }
-                                        ScrollView {
-                                            id: checkpointSlideScroll
+                                        Item {
                                             Layout.fillWidth: true
                                             Layout.fillHeight: true
                                             clip: true
-                                            contentWidth: availableWidth
-                                            RenderedText {
-                                                width: checkpointSlideScroll.availableWidth
-                                                sourceText: root.checkpointSlides[root.checkpointSlideIndex] || ""
-                                                dark: root.dark
+                                            PdfPageImage {
+                                                id: checkpointSlideImage
+                                                objectName: "pmCheckpointSlideImage"
+                                                anchors.fill: parent
+                                                document: PdfDocument {
+                                                    id: checkpointPdf
+                                                    source: root.checkpointPdfUrl
+                                                }
+                                                visible: checkpointPdf.status === PdfDocument.Ready
+                                                currentFrame: root.checkpointSlideIndex
+                                                asynchronous: true
+                                                cache: false
+                                                fillMode: Image.PreserveAspectFit
+                                                sourceSize.width: Math.max(1, width)
+                                                sourceSize.height: Math.max(1, height)
+                                            }
+                                            Text {
+                                                anchors.centerIn: parent
+                                                visible: checkpointPdf.status !== PdfDocument.Ready
+                                                color: root.muted
+                                                text: checkpointPdf.status === PdfDocument.Error
+                                                    ? checkpointPdf.error : "Loading rendered presentation…"
+                                                width: parent.width
+                                                wrapMode: Text.WordWrap
+                                                horizontalAlignment: Text.AlignHCenter
                                             }
                                         }
                                         RowLayout {
@@ -1442,10 +1464,11 @@ ApplicationWindow {
                                                 onClicked: {
                                                     root.checkpointSlideIndex += 1;
                                                     var review = root.pmState.active_checkpoint;
+                                                    var slide = root.checkpointSlides[root.checkpointSlideIndex];
                                                     root.request("pm_message", {text:
                                                         "Continue the " + review.checkpoint + " briefing. Present and explain slide "
-                                                        + (root.checkpointSlideIndex + 1) + ":\n\n"
-                                                        + root.checkpointSlides[root.checkpointSlideIndex]});
+                                                        + slide.number + ":\n\n"
+                                                        + slide.text + "\n\nSpeaker notes:\n" + slide.notes});
                                                 }
                                             }
                                             Item { Layout.fillWidth: true }
