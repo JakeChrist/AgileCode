@@ -7,7 +7,10 @@ import shutil
 from copy import deepcopy
 
 from agilecode.core.types import Team
-from agilecode.core.defaults import requirements_engineering_team, standard_team, systems_architecture_team
+from agilecode.core.defaults import (
+    requirements_engineering_team, standard_team, systems_architecture_team,
+    technical_communications_team,
+)
 from agilecode.adapters.store import decode, encode
 from agilecode.adapters.config_lock import atomic_json, atomic_bytes
 from .configuration import _check, _read, _UNSET, configuration_write
@@ -37,6 +40,11 @@ class CatalogService:
                 "ref": "builtin:systems-architecture",
                 "scope": "builtin",
                 "team": systems_architecture_team().model_dump(mode="json"),
+            },
+            {
+                "ref": "builtin:technical-communications",
+                "scope": "builtin",
+                "team": technical_communications_team().model_dump(mode="json"),
             },
         ]
         for path in sorted((self.configuration.root / "teams").glob("*.json")):

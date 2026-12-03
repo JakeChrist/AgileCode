@@ -16,6 +16,8 @@ AI development teams
 
 Development teams consist of configurable AI team members with defined responsibilities, instructions, and tool permissions. Teams operate through configurable processes covering requirements, architecture, planning, implementation, verification, review, and completion.
 
+The built-in Technical Communications Team prepares technical presentations, technical documentation, user documentation, and technical illustrations. Its responsibilities are to communicate the existing system and engineering findings accurately to users and stakeholders, not to reassess the design or implementation. For enabled formal engineering checkpoints, the Project Manager delegates preparation of the editable slide deck and speaker notes to this team's Prepare Technical Presentation process. The PM conducts the briefing and obtains the project owner's Go/No-Go decision.
+
 Project management
 
 An AI project manager assists with project organization, ticket creation, task delegation, and coordination between concurrent development activities. The project manager can communicate with the user through a dedicated conversation interface.

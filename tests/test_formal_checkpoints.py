@@ -33,8 +33,17 @@ async def test_pm_checkpoint_review_and_user_decisions(repository, tmp_path, mon
         assert "- [ ] PDR" in pm._system_prompt()
         assert "- [ ] CDR" in pm._system_prompt()
         assert "- [ ] SRR" not in pm._system_prompt()
+        assert "team_ref='builtin:technical-communications'" in pm._system_prompt()
+        assert "process_id='prepare-technical-presentation'" in pm._system_prompt()
 
-        ticket = await app.create_ticket("Prepare PDR slides", "Prepare technical review slides.")
+        ticket = await pm._create_ticket({
+            "title": "Prepare PDR slides",
+            "description": "Prepare technical review slides at pdr.pptx.",
+            "team_ref": "builtin:technical-communications",
+            "process_id": "prepare-technical-presentation",
+        }, "prepare-pdr-slides")
+        assert ticket["team_ref"] == "builtin:technical-communications"
+        assert ticket["process_id"] == "prepare-technical-presentation"
         presentation = repository / "pdr.pptx"
         deck = Presentation()
         for title in ("Preliminary design", "Tradeoffs"):
