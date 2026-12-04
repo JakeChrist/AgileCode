@@ -164,7 +164,7 @@ async def test_legacy_analysis_stays_historical_and_cannot_supply_files(reposito
 
 
 @pytest.mark.asyncio
-async def test_explicit_start_reopened_legacy_analysis_keeps_old_history(repository, tmp_path):
+async def test_explicit_start_reopened_legacy_analysis_discards_old_history(repository, tmp_path):
     app = Application(repository, tmp_path / "global", client=AnalysisClient())
     await app.open(initialize=True)
     try:
@@ -176,9 +176,9 @@ async def test_explicit_start_reopened_legacy_analysis_keeps_old_history(reposit
         assert new["id"] != old["id"]
         finished = await asyncio.wait_for(app.wait_for_run(new["id"]), 30)
         assert finished["state"] == "completed" and finished["final_oid"]
-        assert (await app.store.get("runs", old["id"]))["snapshot"] == old["snapshot"]
-        assert not (await app.store.get("runs", old["id"]))["final_oid"]
-        assert len(await app.store.query("SELECT * FROM runs WHERE ticket_id=?", (ticket["id"],))) == 2
+        assert not await app.store.one("SELECT * FROM runs WHERE id=?", (old["id"],))
+        assert not await app.store.one("SELECT * FROM operations WHERE id=?", ("analysis:" + old["id"],))
+        assert len(await app.store.query("SELECT * FROM runs WHERE ticket_id=?", (ticket["id"],))) == 1
     finally:
         await app.close()
 

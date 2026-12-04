@@ -23,8 +23,12 @@ from .eligibility import execution_eligibility
 INTERRUPTED_DELETE_BLOCKER = ('Deletion stopped after removing some ticket-owned resources. Inspect retained files and explicitly retry deletion; execution cannot resume.')
 
 
-def _description_changed(ticket, run):
-    return bool(run and decode(run['snapshot'])['ticket']['description'] != ticket['description'])
+def _run_assignment_changed(ticket, run):
+    if not run:
+        return False
+    saved = decode(run['snapshot'])['ticket']
+    return any(saved.get(field) != ticket.get(field)
+               for field in ('description', 'team_ref', 'process_id'))
 
 
 def erase_attempt_receipts_in(c, attempts):
@@ -110,7 +114,7 @@ class ExecutionOperations:
     async def continue_ticket(self, ticket_id, *, allow_dirty_base=False, expected_transition=None, request_id=None):
         cancellation_checkpoint()
         facts = await self.queries.ticket_execution(ticket_id)
-        if _description_changed(facts['ticket'], facts['run']):
+        if _run_assignment_changed(facts['ticket'], facts['run']):
             self._require_execution_enabled()
             await self._start_new(ticket_id, allow_dirty_base=allow_dirty_base,
                                   expected_transition=expected_transition, request_id=request_id)
@@ -168,17 +172,31 @@ class ExecutionOperations:
         """Permanently erase an unintegrated ticket and every resource it owns."""
         ticket = await self.find_ticket(ticket_id)
         async with self.coordinator.reserve(ticket['id'],operation_id,'delete',resolving_blocker=INTERRUPTED_DELETE_BLOCKER):
-            await self.stop_ticket(ticket['id'])
-            cancellation_checkpoint()
-            runs = await self.store.query(
-                "SELECT * FROM runs WHERE ticket_id=? ORDER BY created,id",
-                (ticket["id"],),
-            )
-            integrations = await self.store.query(
-                "SELECT * FROM integrations WHERE ticket_id=? ORDER BY created,id",
-                (ticket["id"],),
-            )
+            result = await self._discard_ticket_execution(ticket, operation_id)
 
+        if self.coordinator.blocked_tickets.get(ticket["id"]) == INTERRUPTED_DELETE_BLOCKER:
+            self.coordinator.blocked_tickets.pop(ticket["id"], None)
+        self.ticket_locks.pop(ticket["id"], None)
+        return result
+
+    async def _discard_ticket_execution(self, ticket, operation_id=None, *, keep_ticket=False):
+        """Remove ticket-owned execution resources under the caller's reservation.
+
+        Replacement keeps ticket identity and notes, and never modifies project
+        history, even when a previous run has already been integrated.
+        """
+        await self.stop_ticket(ticket['id'])
+        cancellation_checkpoint()
+        runs = await self.store.query(
+            "SELECT * FROM runs WHERE ticket_id=? ORDER BY created,id",
+            (ticket["id"],),
+        )
+        integrations = await self.store.query(
+            "SELECT * FROM integrations WHERE ticket_id=? ORDER BY created,id",
+            (ticket["id"],),
+        )
+
+        if not keep_ticket:
             if ticket["state"] == "Done" or any(run["state"] == "integrated" for run in runs) or any(
                 record["state"] == "integrated" for record in integrations
             ):
@@ -226,73 +244,74 @@ class ExecutionOperations:
                             "An integration candidate is already reachable from its target branch; this ticket cannot be erased safely."
                         )
 
-            run_root = (self.storage / "worktrees").resolve()
-            integration_root = (self.storage / "integration").resolve()
+        run_root = (self.storage / "worktrees").resolve()
+        integration_root = (self.storage / "integration").resolve()
 
-            def owned_path(value: str, root: Path, label: str) -> Path:
-                path = Path(value).resolve()
-                if path == root or not inside(path, root):
-                    raise Conflict(f"Recorded {label} path is outside AgileCode-owned storage: {path}")
-                return path
+        def owned_path(value: str, root: Path, label: str) -> Path:
+            path = Path(value).resolve()
+            if path == root or not inside(path, root):
+                raise Conflict(f"Recorded {label} path is outside AgileCode-owned storage: {path}")
+            return path
 
-            run_paths = {
-                run["id"]: owned_path(run["workspace"], run_root, "ticket worktree")
-                for run in runs
-            }
-            integration_paths = {
-                record["id"]: owned_path(record["workspace"], integration_root, "integration worktree")
-                for record in integrations
-            }
+        run_paths = {
+            run["id"]: owned_path(run["workspace"], run_root, "ticket worktree")
+            for run in runs
+        }
+        integration_paths = {
+            record["id"]: owned_path(record["workspace"], integration_root, "integration worktree")
+            for record in integrations
+        }
 
-            # Validate branch/worktree ownership before destroying anything.
-            worktrees = await self.git.worktrees()
-            for run in runs:
-                path = run_paths[run["id"]]
-                ref = f"refs/heads/{run['branch']}"
-                registered = worktrees.get(str(path))
-                if registered and registered.get("branch") != ref:
-                    raise Conflict("Recorded ticket worktree no longer owns its ticket branch.")
-                other_users = [
-                    worktree for worktree, data in worktrees.items()
-                    if data.get("branch") == ref and Path(worktree).resolve() != path
-                ]
-                if other_users:
-                    raise Conflict(
-                        "Ticket branch is checked out outside its recorded ticket worktree: "
-                        + ", ".join(other_users[:3])
-                    )
-
-            # Stop every live activity owned by the ticket before removing files.
-            cancellation_checkpoint()
-            for run in runs:
-                runtime = self.runtimes.get(run["id"])
-                if runtime:
-                    runtime.control.cancelled = True
-                    runtime.control.permit.set()
-            tasks = [
-                self.tasks[run["id"]]
-                for run in runs
-                if run["id"] in self.tasks and not self.tasks[run["id"]].done()
+        # Validate branch/worktree ownership before destroying anything.
+        worktrees = await self.git.worktrees()
+        for run in runs:
+            path = run_paths[run["id"]]
+            ref = f"refs/heads/{run['branch']}"
+            registered = worktrees.get(str(path))
+            if registered and registered.get("branch") != ref:
+                raise Conflict("Recorded ticket worktree no longer owns its ticket branch.")
+            other_users = [
+                worktree for worktree, data in worktrees.items()
+                if data.get("branch") == ref and Path(worktree).resolve() != path
             ]
-            integration_task = self.integration_tasks.get(ticket["id"])
-            if integration_task and not integration_task.done():
-                tasks.append(integration_task)
-            for task in tasks:
-                task.cancel()
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
+            if other_users:
+                raise Conflict(
+                    "Ticket branch is checked out outside its recorded ticket worktree: "
+                    + ", ".join(other_users[:3])
+                )
 
-            # Integration preparation can race with a deletion request. Re-read its
-            # durable state after cancellation and re-check target reachability
-            # before any ticket-owned Git state is destroyed.
-            runs = await self.store.query(
-                "SELECT * FROM runs WHERE ticket_id=? ORDER BY created,id",
-                (ticket["id"],),
-            )
-            integrations = await self.store.query(
-                "SELECT * FROM integrations WHERE ticket_id=? ORDER BY created,id",
-                (ticket["id"],),
-            )
+        # Stop every live activity owned by the ticket before removing files.
+        cancellation_checkpoint()
+        for run in runs:
+            runtime = self.runtimes.get(run["id"])
+            if runtime:
+                runtime.control.cancelled = True
+                runtime.control.permit.set()
+        tasks = [
+            self.tasks[run["id"]]
+            for run in runs
+            if run["id"] in self.tasks and not self.tasks[run["id"]].done()
+        ]
+        integration_task = self.integration_tasks.get(ticket["id"])
+        if integration_task and not integration_task.done():
+            tasks.append(integration_task)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Integration preparation can race with a deletion request. Re-read its
+        # durable state after cancellation and re-check target reachability
+        # before any ticket-owned Git state is destroyed.
+        runs = await self.store.query(
+            "SELECT * FROM runs WHERE ticket_id=? ORDER BY created,id",
+            (ticket["id"],),
+        )
+        integrations = await self.store.query(
+            "SELECT * FROM integrations WHERE ticket_id=? ORDER BY created,id",
+            (ticket["id"],),
+        )
+        if not keep_ticket:
             if any(run["state"] == "integrated" for run in runs) or any(
                 record["state"] == "integrated" for record in integrations
             ):
@@ -319,187 +338,228 @@ class ExecutionOperations:
                         raise AgileCodeError(
                             "Integration candidate reached its target branch while deletion was being prepared; deletion was stopped."
                         )
-            run_paths = {
-                run["id"]: owned_path(run["workspace"], run_root, "ticket worktree")
-                for run in runs
-            }
-            integration_paths = {
-                record["id"]: owned_path(record["workspace"], integration_root, "integration worktree")
-                for record in integrations
-            }
 
-            # A destructive delete may only consume resources uniquely owned by
-            # this ticket. Inconsistent shared ownership is a hard stop rather
-            # than permission to mutate another ticket.
-            worktrees = await self.git.worktrees()
-            for run in runs:
-                other = await self.store.one(
-                    "SELECT t.key FROM runs r JOIN tickets t ON t.id=r.ticket_id "
-                    "WHERE r.ticket_id<>? AND (r.workspace=? OR r.branch=?) LIMIT 1",
-                    (ticket["id"], run["workspace"], run["branch"]),
+        run_paths = {
+            run["id"]: owned_path(run["workspace"], run_root, "ticket worktree")
+            for run in runs
+        }
+        integration_paths = {
+            record["id"]: owned_path(record["workspace"], integration_root, "integration worktree")
+            for record in integrations
+        }
+
+        # A destructive delete may only consume resources uniquely owned by
+        # this ticket. Inconsistent shared ownership is a hard stop rather
+        # than permission to mutate another ticket.
+        worktrees = await self.git.worktrees()
+        for run in runs:
+            other = await self.store.one(
+                "SELECT t.key FROM runs r JOIN tickets t ON t.id=r.ticket_id "
+                "WHERE r.ticket_id<>? AND (r.workspace=? OR r.branch=?) LIMIT 1",
+                (ticket["id"], run["workspace"], run["branch"]),
+            )
+            if other:
+                raise Conflict(f"Ticket Git resources are also recorded by {other['key']}; deletion stopped.")
+            path = run_paths[run["id"]]
+            ref = f"refs/heads/{run['branch']}"
+            registered = worktrees.get(str(path))
+            if registered and registered.get("branch") != ref:
+                raise Conflict("Recorded ticket worktree no longer owns its ticket branch.")
+            other_users = [
+                worktree for worktree, data in worktrees.items()
+                if data.get("branch") == ref and Path(worktree).resolve() != path
+            ]
+            if other_users:
+                raise Conflict(
+                    "Ticket branch is checked out outside its recorded ticket worktree: "
+                    + ", ".join(other_users[:3])
                 )
-                if other:
-                    raise Conflict(f"Ticket Git resources are also recorded by {other['key']}; deletion stopped.")
-                path = run_paths[run["id"]]
-                ref = f"refs/heads/{run['branch']}"
-                registered = worktrees.get(str(path))
-                if registered and registered.get("branch") != ref:
-                    raise Conflict("Recorded ticket worktree no longer owns its ticket branch.")
-                other_users = [
-                    worktree for worktree, data in worktrees.items()
-                    if data.get("branch") == ref and Path(worktree).resolve() != path
-                ]
-                if other_users:
-                    raise Conflict(
-                        "Ticket branch is checked out outside its recorded ticket worktree: "
-                        + ", ".join(other_users[:3])
-                    )
-            for record in integrations:
-                other = await self.store.one(
-                    "SELECT t.key FROM integrations i JOIN tickets t ON t.id=i.ticket_id "
-                    "WHERE i.ticket_id<>? AND i.workspace=? LIMIT 1",
-                    (ticket["id"], record["workspace"]),
-                )
-                if other:
-                    raise Conflict(f"Integration worktree is also recorded by {other['key']}; deletion stopped.")
+        for record in integrations:
+            other = await self.store.one(
+                "SELECT t.key FROM integrations i JOIN tickets t ON t.id=i.ticket_id "
+                "WHERE i.ticket_id<>? AND i.workspace=? LIMIT 1",
+                (ticket["id"], record["workspace"]),
+            )
+            if other:
+                raise Conflict(f"Integration worktree is also recorded by {other['key']}; deletion stopped.")
 
-            for run in runs:
-                runtime = self.runtimes.pop(run["id"], None)
-                if runtime:
-                    await runtime.shell.close()
-                    await runtime.mcp.close()
-                self.tasks.pop(run["id"], None)
-            self.integration_tasks.pop(ticket["id"], None)
-            for record in integrations:
-                runtime = self.merges.runtimes.pop(record["id"], None) if self.merges else None
-                if runtime:
-                    await runtime.shell.close()
-                    await runtime.mcp.close()
+        for run in runs:
+            runtime = self.runtimes.pop(run["id"], None)
+            if runtime:
+                await runtime.shell.close()
+                await runtime.mcp.close()
+            self.tasks.pop(run["id"], None)
+        self.integration_tasks.pop(ticket["id"], None)
+        for record in integrations:
+            runtime = self.merges.runtimes.pop(record["id"], None) if self.merges else None
+            if runtime:
+                await runtime.shell.close()
+                await runtime.mcp.close()
 
-            async def discard_unregistered(path: Path):
-                cancellation_checkpoint()
-                if path.is_symlink():
-                    await asyncio.to_thread(path.unlink)
-                elif path.exists():
-                    await asyncio.to_thread(shutil.rmtree, path)
-
+        async def discard_unregistered(path: Path):
             cancellation_checkpoint()
+            if path.is_symlink():
+                await asyncio.to_thread(path.unlink)
+            elif path.exists():
+                await asyncio.to_thread(shutil.rmtree, path)
+
+        # Artifacts are ticket-owned; older versions may place them directly
+        # in the artifacts directory rather than in a ticket subdirectory.
+        artifact_paths = []
+        if keep_ticket:
+            artifact_paths = [
+                owned_path(row["path"], (self.storage / "artifacts").resolve(), "artifact")
+                for row in await self.store.query(
+                    "SELECT path FROM artifacts WHERE ticket_id=?", (ticket["id"],))
+            ]
+        cancellation_checkpoint()
+        if keep_ticket:
+            # If a physical cleanup fails, the retained old execution remains
+            # stopped and an explicit Start can retry its removal.
+            await self.store.execute(
+                "UPDATE runs SET state='cancelled',updated=? WHERE ticket_id=? AND state<>'integrated'",
+                (now(), ticket["id"]),
+            )
+        else:
             await self.store.update('operations',operation_id,status='deleting_resources',updated=now())
-            # Integration worktrees/refs are ticket-owned scratch state.
-            for record in integrations:
-                path = integration_paths[record["id"]]
-                if str(path) in await self.git.worktrees():
-                    cancellation_checkpoint()
-                    await self.git.delete_owned_worktree(path)
-                else:
-                    await discard_unregistered(path)
-                ref = f"refs/agilecode/integrations/{record['id']}"
-                actual = await self.git.run("rev-parse", "--verify", ref, check=False)
-                if actual.code == 0:
-                    cancellation_checkpoint()
-                    await self.git.run("update-ref", "-d", ref, actual.text)
-
-            # Ticket worktrees are deliberately removed even when dirty. Once all
-            # worktrees are gone, their dedicated branches are forcibly deleted.
-            for run in runs:
-                path = run_paths[run["id"]]
-                if str(path) in await self.git.worktrees():
-                    cancellation_checkpoint()
-                    await self.git.delete_owned_worktree(path, run["branch"])
-                else:
-                    await discard_unregistered(path)
-            for run in runs:
+        # Integration worktrees/refs are ticket-owned scratch state.
+        for record in integrations:
+            path = integration_paths[record["id"]]
+            if str(path) in await self.git.worktrees():
                 cancellation_checkpoint()
-                await self.git.delete_owned_branch(run["branch"])
+                await self.git.delete_owned_worktree(path)
+            else:
+                await discard_unregistered(path)
+            ref = f"refs/agilecode/integrations/{record['id']}"
+            actual = await self.git.run("rev-parse", "--verify", ref, check=False)
+            if actual.code == 0:
+                cancellation_checkpoint()
+                await self.git.run("update-ref", "-d", ref, actual.text)
 
-            artifact_root = (self.storage / "artifacts" / ticket["id"]).resolve()
-            artifacts_parent = (self.storage / "artifacts").resolve()
-            if artifact_root != artifacts_parent and inside(artifact_root, artifacts_parent):
-                await discard_unregistered(artifact_root)
+        # Ticket worktrees are deliberately removed even when dirty. Once all
+        # worktrees are gone, their dedicated branches are forcibly deleted.
+        for run in runs:
+            path = run_paths[run["id"]]
+            if str(path) in await self.git.worktrees():
+                cancellation_checkpoint()
+                await self.git.delete_owned_worktree(path, run["branch"])
+            else:
+                await discard_unregistered(path)
+        for run in runs:
+            cancellation_checkpoint()
+            await self.git.delete_owned_branch(run["branch"])
 
-            owned_tool_ids = {
-                row["id"] for row in await self.store.query(
-                    "SELECT tools.id FROM tools JOIN attempts ON attempts.session_id=tools.session_id "
-                    "JOIN runs ON runs.id=attempts.run_id WHERE runs.ticket_id=?",
-                    (ticket["id"],),
+        artifact_root = (self.storage / "artifacts" / ticket["id"]).resolve()
+        artifacts_parent = (self.storage / "artifacts").resolve()
+        if artifact_root != artifacts_parent and inside(artifact_root, artifacts_parent):
+            await discard_unregistered(artifact_root)
+        for path in artifact_paths:
+            if path.is_file():
+                await asyncio.to_thread(path.unlink)
+
+        owned_tool_ids = {
+            row["id"] for row in await self.store.query(
+                "SELECT tools.id FROM tools JOIN attempts ON attempts.session_id=tools.session_id "
+                "JOIN runs ON runs.id=attempts.run_id WHERE runs.ticket_id=?",
+                (ticket["id"],),
+            )
+        }
+        owned_job_ids = {
+            row["id"] for row in await self.store.query(
+                "SELECT id FROM jobs WHERE ticket_id=?",
+                (ticket["id"],),
+            )
+        }
+        run_ids = {run["id"] for run in runs}
+        orphan_activity_ids = []
+        for row in await self.store.query("SELECT * FROM activity WHERE ticket_id IS NULL"):
+            data = decode(row["data"], {})
+            if (
+                data.get("id") in owned_tool_ids
+                or data.get("id") in owned_job_ids
+                or data.get("run_id") in run_ids
+            ):
+                orphan_activity_ids.append(row["id"])
+
+        def erase(c):
+            erase_attempt_receipts_in(c, c.execute(
+                'SELECT a.id,a.session_id FROM attempts a JOIN runs r ON r.id=a.run_id WHERE r.ticket_id=?',
+                (ticket['id'],)).fetchall())
+            if keep_ticket:
+                # Preserve ticket-level decisions and the current start request.
+                # Discard receipts tied to the abandoned execution resources.
+                c.execute(
+                    "DELETE FROM operations WHERE owner_id IN (SELECT id FROM runs WHERE ticket_id=?) "
+                    "OR owner_id IN (SELECT id FROM integrations WHERE ticket_id=?) "
+                    "OR owner_id IN (SELECT workspace FROM runs WHERE ticket_id=?) "
+                    "OR owner_id IN (SELECT workspace FROM integrations WHERE ticket_id=?)",
+                    (ticket["id"],) * 4,
                 )
-            }
-            owned_job_ids = {
-                row["id"] for row in await self.store.query(
-                    "SELECT id FROM jobs WHERE ticket_id=?",
-                    (ticket["id"],),
+                c.execute(
+                    "DELETE FROM operations WHERE owner_id=? AND "
+                    "(kind IN ('run_selection','attempt_rewind','checkpoint_restore','prerequisite_sync','job_recovery') "
+                    "OR json_extract(result,'$.run_id') IN (SELECT id FROM runs WHERE ticket_id=?))",
+                    (ticket["id"], ticket["id"]),
                 )
-            }
-            run_ids = {run["id"] for run in runs}
-            orphan_activity_ids = []
-            for row in await self.store.query("SELECT * FROM activity WHERE ticket_id IS NULL"):
-                data = decode(row["data"], {})
-                if (
-                    data.get("id") in owned_tool_ids
-                    or data.get("id") in owned_job_ids
-                    or data.get("run_id") in run_ids
-                ):
-                    orphan_activity_ids.append(row["id"])
-
-            def erase(c):
-                erase_attempt_receipts_in(c, c.execute(
-                    'SELECT a.id,a.session_id FROM attempts a JOIN runs r ON r.id=a.run_id WHERE r.ticket_id=?',
-                    (ticket['id'],)).fetchall())
+            else:
                 c.execute(
                     "DELETE FROM operations WHERE owner_id=? "
                     "OR owner_id IN (SELECT id FROM runs WHERE ticket_id=?) "
                     "OR owner_id IN (SELECT id FROM integrations WHERE ticket_id=?)",
                     (ticket["id"], ticket["id"], ticket["id"]),
                 )
-                c.execute(
-                    "DELETE FROM evidence WHERE attempt_id IN "
-                    "(SELECT a.id FROM attempts a JOIN runs r ON r.id=a.run_id WHERE r.ticket_id=?)",
-                    (ticket["id"],),
-                )
-                c.execute("DELETE FROM waits WHERE ticket_id=?", (ticket["id"],))
-                c.execute("DELETE FROM jobs WHERE ticket_id=?", (ticket["id"],))
-                c.execute(
-                    "DELETE FROM tools WHERE session_id IN "
-                    "(SELECT a.session_id FROM attempts a JOIN runs r ON r.id=a.run_id WHERE r.ticket_id=?)",
-                    (ticket["id"],),
-                )
-                c.execute(
-                    "DELETE FROM requests WHERE session_id IN "
-                    "(SELECT a.session_id FROM attempts a JOIN runs r ON r.id=a.run_id WHERE r.ticket_id=?)",
-                    (ticket["id"],),
-                )
-                c.execute(
-                    "DELETE FROM messages WHERE session_id IN "
-                    "(SELECT a.session_id FROM attempts a JOIN runs r ON r.id=a.run_id WHERE r.ticket_id=?)",
-                    (ticket["id"],),
-                )
-                c.execute(
-                    "DELETE FROM attempts WHERE run_id IN (SELECT id FROM runs WHERE ticket_id=?)",
-                    (ticket["id"],),
-                )
-                c.execute("DELETE FROM checkpoints WHERE ticket_id=?", (ticket["id"],))
-                c.execute("DELETE FROM integrations WHERE ticket_id=?", (ticket["id"],))
-                c.execute("DELETE FROM artifacts WHERE ticket_id=?", (ticket["id"],))
-                c.execute("DELETE FROM runs WHERE ticket_id=?", (ticket["id"],))
+            c.execute(
+                "DELETE FROM evidence WHERE attempt_id IN "
+                "(SELECT a.id FROM attempts a JOIN runs r ON r.id=a.run_id WHERE r.ticket_id=?)",
+                (ticket["id"],),
+            )
+            c.execute("DELETE FROM waits WHERE ticket_id=?", (ticket["id"],))
+            c.execute("DELETE FROM jobs WHERE ticket_id=?", (ticket["id"],))
+            c.execute(
+                "DELETE FROM tools WHERE session_id IN "
+                "(SELECT a.session_id FROM attempts a JOIN runs r ON r.id=a.run_id WHERE r.ticket_id=?)",
+                (ticket["id"],),
+            )
+            c.execute(
+                "DELETE FROM requests WHERE session_id IN "
+                "(SELECT a.session_id FROM attempts a JOIN runs r ON r.id=a.run_id WHERE r.ticket_id=?)",
+                (ticket["id"],),
+            )
+            c.execute(
+                "DELETE FROM messages WHERE session_id IN "
+                "(SELECT a.session_id FROM attempts a JOIN runs r ON r.id=a.run_id WHERE r.ticket_id=?)",
+                (ticket["id"],),
+            )
+            c.execute(
+                "DELETE FROM attempts WHERE run_id IN (SELECT id FROM runs WHERE ticket_id=?)",
+                (ticket["id"],),
+            )
+            c.execute("DELETE FROM checkpoints WHERE ticket_id=?", (ticket["id"],))
+            c.execute("DELETE FROM integrations WHERE ticket_id=?", (ticket["id"],))
+            c.execute("DELETE FROM artifacts WHERE ticket_id=?", (ticket["id"],))
+            c.execute("DELETE FROM runs WHERE ticket_id=?", (ticket["id"],))
+            if keep_ticket:
+                c.execute("UPDATE tickets SET selected_run_id=NULL WHERE id=?", (ticket["id"],))
+                c.execute("DELETE FROM activity WHERE ticket_id=? AND kind<>'TicketNote'", (ticket["id"],))
+            else:
                 c.execute("DELETE FROM discussion_tickets WHERE ticket_id=?", (ticket["id"],))
                 c.execute("DELETE FROM dependencies WHERE ticket_id=?", (ticket["id"],))
                 c.execute("DELETE FROM activity WHERE ticket_id=?", (ticket["id"],))
-                if orphan_activity_ids:
-                    marks = ",".join("?" for _ in orphan_activity_ids)
-                    c.execute(f"DELETE FROM activity WHERE id IN ({marks})", tuple(orphan_activity_ids))
+            if orphan_activity_ids:
+                marks = ",".join("?" for _ in orphan_activity_ids)
+                c.execute(f"DELETE FROM activity WHERE id IN ({marks})", tuple(orphan_activity_ids))
+            if not keep_ticket:
                 c.execute("DELETE FROM tickets WHERE id=?", (ticket["id"],))
                 c.execute("UPDATE operations SET status='completed',result=?,updated=? WHERE id=?",
                           (encode({'ticket':ticket['id'],'key':ticket['key'],'deleted':True}),now(),operation_id))
-            cancellation_checkpoint()
-            await self.store.transaction(erase)
+        cancellation_checkpoint()
+        await self.store.transaction(erase)
 
-            result = {"ticket": ticket["id"], "key": ticket["key"], "deleted": True}
+        if keep_ticket:
+            self.events.emit(Event("TicketChanged", ticket["id"]))
+        else:
             self.events.emit(Event("TicketDeleted", ticket["id"], data={"key": ticket["key"]}))
-
-        if self.coordinator.blocked_tickets.get(ticket["id"]) == INTERRUPTED_DELETE_BLOCKER:
-            self.coordinator.blocked_tickets.pop(ticket["id"], None)
-        self.ticket_locks.pop(ticket["id"], None)
-        return result
+        return {"ticket": ticket["id"], "key": ticket["key"], "deleted": True}
 
 
     @owned_operation
@@ -543,7 +603,7 @@ class ExecutionOperations:
                 request_id=(request_id + ':move') if request_id else None, caller=caller, activate=False)
         facts = await self.queries.ticket_execution(ticket['id'])
         run = facts['run']
-        if run and not _description_changed(facts['ticket'], run) and run['state'] not in {'failed','cancelled','integrated'} and not (run['state'] == 'completed' and not run['final_oid'] and read_only_process(run)):
+        if run and not _run_assignment_changed(facts['ticket'], run) and run['state'] not in {'failed','cancelled','integrated'} and not (run['state'] == 'completed' and not run['final_oid'] and read_only_process(run)):
             return run
         return await self._start_new(ticket['id'], allow_dirty_base=allow_dirty_base,
                                      expected_transition=ticket['board_transition_id'], request_id=request_id)
@@ -556,7 +616,7 @@ class ExecutionOperations:
             # Explicit Start keeps the established replacement policy for stopped/integrated work.
             legacy = bool(existing and existing['state'] == 'completed' and not existing['final_oid'] and read_only_process(existing))
             replace_existing = bool(existing and (existing['state'] in {'failed','cancelled','integrated'}
-                                                  or legacy or _description_changed(ticket, existing)))
+                                                  or legacy or _run_assignment_changed(ticket, existing)))
             eligibility = dict(facts, finished=False) if replace_existing else facts
             reason = execution_eligibility(ticket, eligibility)
             if reason:
@@ -577,7 +637,7 @@ class ExecutionOperations:
             identity = uid()
             ticket_branch = f"agilecode/{ticket['key']}/{identity[:8]}"
             path = self.storage/'worktrees'/f"{ticket['key']}-{identity[:8]}"
-            ticket_snapshot = dict(ticket)
+            ticket_snapshot = dict(ticket, selected_run_id=identity)
             source_context = await self.discussion.context_for_ticket(ticket_id) if self.discussion else None
             if source_context:
                 ticket_snapshot['source_discussion_context'] = source_context
@@ -596,6 +656,13 @@ class ExecutionOperations:
                 c.execute('INSERT INTO operations(id,kind,owner_id,data,status,created,updated) VALUES(?,?,?,?,?,?,?)',
                           ('provision:'+identity,'provision',identity,encode({'transition_id':ticket['board_transition_id']}),'prepared',now(),now()))
             cancellation_checkpoint()
+            if replace_existing:
+                # All admission checks passed. Finish the requested destructive
+                # cleanup before provisioning the replacement; a stopped caller
+                # may prevent the next launch, but cannot interrupt old-run cleanup.
+                with detached_cancellation():
+                    await settle(self._discard_ticket_execution(ticket, keep_ticket=True))
+                cancellation_checkpoint()
             await self.store.transaction(claim)
             provisioned = False
             try:
@@ -934,7 +1001,7 @@ class ExecutionOperations:
                     data=encode({'original':original}),status='prepared',created=now(),updated=now()))
         try:
             facts = await self.queries.ticket_execution(ticket_id)
-            if _description_changed(facts['ticket'], facts['run']):
+            if _run_assignment_changed(facts['ticket'], facts['run']):
                 self._require_execution_enabled()
                 await self._start_new(ticket_id, expected_transition=expected_transition, request_id=request_id)
             else:

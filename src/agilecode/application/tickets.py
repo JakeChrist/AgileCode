@@ -500,12 +500,17 @@ class TicketOperations:
                                 if position is not None:
                                     fields['position'] = float(position)
                                 c.execute('UPDATE tickets SET '+','.join(k+'=?' for k in fields)+' WHERE id=? AND revision=?', (*fields.values(), ticket['id'], revision))
+                            # Cancelling retains the stopped execution until an
+                            # explicit Resume or replacement Start.
+                            if target == 'Cancelled' or current['state'] == 'Cancelled':
+                                c.execute("UPDATE runs SET state='cancelled',updated=? WHERE id=? AND state<>'integrated'",
+                                          (now(), current['selected_run_id']))
                             result = dict(board_committed=True, changed=changed, execution='unchanged' if not changed else 'stopped', reason=None, operation_id=identity)
                             c.execute("UPDATE operations SET status='board_committed',result=?,updated=? WHERE id=?", (encode(result), now(), identity))
                             return result
                         cancellation_checkpoint()
                         result = await self.store.transaction(commit)
-                        if changed or position is not None:
+                        if changed or position is not None or target == 'Cancelled':
                             self.events.emit(Event('TicketChanged', ticket['id']))
                 except BaseException as exc:
                     # The durable rejection/blocker is visible before releasing
