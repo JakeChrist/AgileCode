@@ -64,7 +64,8 @@ class Activity:
 class ProjectCoordinator:
     CONTROL_KINDS = {'move', 'pause', 'cancel', 'delete', 'rewind', 'dependency'}
 
-    def __init__(self):
+    def __init__(self, work_time=None):
+        self.work_time = work_time
         self.lock = asyncio.Lock()
         self.reservations: dict[str, Reservation] = {}
         self.activities: dict[str, list[Activity]] = {}
@@ -196,9 +197,18 @@ class ProjectCoordinator:
             entry = Activity(ticket_id, owner, kind, asyncio.current_task(), cancellable)
             self.activities.setdefault(ticket_id, []).append(entry)
         try:
-            yield entry
+            async with self._timed_activity(entry):
+                yield entry
         finally:
             await settle(self._release_activity(entry))
+
+    @asynccontextmanager
+    async def _timed_activity(self, entry):
+        if self.work_time is None:
+            yield
+        else:
+            async with self.work_time.track(entry.ticket_id, entry.kind):
+                yield
 
     async def _release_activity(self,entry):
         async with self.lock:
@@ -284,9 +294,14 @@ class ProjectCoordinator:
             async def run():
                 nonlocal entered
                 entered = True
+                started = False
                 try:
-                    return await coroutine
+                    async with self._timed_activity(entry):
+                        started = True
+                        return await coroutine
                 finally:
+                    if not started:
+                        coroutine.close()
                     await settle(self._release_activity(entry))
                     if after:
                         # Continuation gets fresh admission after ownership settles.

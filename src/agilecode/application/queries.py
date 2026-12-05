@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 from agilecode.core.types import AgileCodeError, Team
 from agilecode.adapters.store import decode, encode
+from .work_time import TicketWorkTime
 
 
 def read_only_process(run):
@@ -69,8 +70,9 @@ def migrate_run_selection(c):
 
 
 class TicketQueries:
-    def __init__(self, store, *, tasks=None, source_for_ticket=None, activities=None):
+    def __init__(self, store, *, tasks=None, source_for_ticket=None, activities=None, work_time=None):
         self.store = store
+        self.work_time = work_time if work_time is not None else TicketWorkTime(store)
         self.tasks = tasks if tasks is not None else {}
         self.source_for_ticket = source_for_ticket
         self.activities = activities or (lambda ticket_id: ())
@@ -143,7 +145,9 @@ class TicketQueries:
             "ORDER BY t.priority DESC,t.position,t.created",
             (int(include_archived), f'%{query}%', f'%{query}%', f'%{query}%'),
         )
+        timings = await self.work_time.summaries()
         for ticket in rows:
+            ticket["work_time"] = timings.get(ticket["id"])
             snapshot = ticket.pop("run_snapshot", None)
             ticket.update(step_name="", step_position=None, step_total=None, step_complete=False)
             if not snapshot:
@@ -199,6 +203,7 @@ class TicketQueries:
     async def ticket_detail(self, ticket_id, *, complete=False):
         facts = await self.ticket_execution(ticket_id)
         ticket, run = facts['ticket'], facts['run']
+        ticket = dict(ticket, work_time=await self.work_time.summary(ticket['id']))
         attempts = await self.store.query('SELECT * FROM attempts WHERE run_id=? ORDER BY rowid' + ('' if complete else ' LIMIT 500'), (run['id'],)) if run else []
         for attempt in attempts:
             for name in ('result','model','member','context'):

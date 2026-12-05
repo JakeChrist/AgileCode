@@ -540,7 +540,7 @@ class ExecutionOperations:
             c.execute("DELETE FROM runs WHERE ticket_id=?", (ticket["id"],))
             if keep_ticket:
                 c.execute("UPDATE tickets SET selected_run_id=NULL WHERE id=?", (ticket["id"],))
-                c.execute("DELETE FROM activity WHERE ticket_id=? AND kind<>'TicketNote'", (ticket["id"],))
+                c.execute("DELETE FROM activity WHERE ticket_id=? AND kind NOT IN ('TicketNote','TicketWorkTime')", (ticket["id"],))
             else:
                 c.execute("DELETE FROM discussion_tickets WHERE ticket_id=?", (ticket["id"],))
                 c.execute("DELETE FROM dependencies WHERE ticket_id=?", (ticket["id"],))
@@ -1076,8 +1076,10 @@ class ExecutionOperations:
         if context.phase == "development":
             await self.store.update("runs",context.run["id"],state="waiting",updated=now())
         future = asyncio.get_running_loop().create_future(); self.pending_answers[identity] = future
-        self.events.emit(Event("QuestionRequested" if kind == "question" else "ApprovalRequested",context.ticket["id"],context.run["id"],context.attempt["id"],context.attempt["session_id"],{"id":identity,"prompt":prompt,"kind":kind}))
+        activity_kind = "execution" if context.phase == "development" else "integration"
         try:
+            await settle(self.queries.work_time.suspend(context.ticket["id"], activity_kind, identity))
+            self.events.emit(Event("QuestionRequested" if kind == "question" else "ApprovalRequested",context.ticket["id"],context.run["id"],context.attempt["id"],context.attempt["session_id"],{"id":identity,"prompt":prompt,"kind":kind}))
             # An answer might have been durably delivered just before the future
             # was installed; re-read rather than relying on a transient signal.
             saved = await self.store.get("waits",identity)
@@ -1089,6 +1091,7 @@ class ExecutionOperations:
             return answer
         finally:
             self.pending_answers.pop(identity,None)
+            await settle(self.queries.work_time.resume(context.ticket["id"], activity_kind, identity))
 
 
     @project_mutation

@@ -46,6 +46,9 @@ async def test_pm_cancel_and_start_replaces_execution_not_ticket(repository, tmp
         await pm._cancel_ticket({"ticket": ticket["key"], "reason": "Start afresh"}, "pm-cancel")
         assert (await app.find_ticket(ticket["id"]))["state"] == "Cancelled"
         assert (await app.store.get("runs", old["id"]))["state"] == "cancelled"
+        old_timing = await app.work_time.summary(ticket["id"])
+        assert old_timing["active_work_seconds"] >= 0
+        assert old_timing["current_session_start"] is None
         assert worktree.exists()
         assert Path(artifact["path"]).exists()
         assert await app.store.one("SELECT id FROM attempts WHERE id=?", (attempt["id"],))
@@ -87,6 +90,10 @@ async def test_pm_cancel_and_start_replaces_execution_not_ticket(repository, tmp
         assert current["key"] == ticket["key"]
         assert current["epic_id"] == "Briefing"
         assert current["selected_run_id"] == fresh["id"]
+        new_timing = await app.work_time.summary(ticket["id"])
+        assert new_timing["first_started"] == old_timing["first_started"]
+        assert new_timing["recorded_since"] == old_timing["recorded_since"]
+        assert new_timing["active_work_seconds"] >= old_timing["active_work_seconds"]
         assert await app.store.one(
             "SELECT 1 FROM dependencies WHERE ticket_id=? AND depends_on=?",
             (consumer["id"], ticket["id"]),

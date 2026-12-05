@@ -5,8 +5,9 @@ from agilecode.adapters.store import decode
 
 
 class ProjectQueries:
-    def __init__(self, store, page_size, *, activity_snapshot=None):
+    def __init__(self, store, page_size, *, activity_snapshot=None, work_time=None):
         self.store, self.page_size = store, page_size
+        self.work_time = work_time
         self.activity_snapshot = activity_snapshot or (lambda: {"active_conversations": {}, "conversation_activity_revisions": {}})
 
     async def conversation_activity(self):
@@ -76,7 +77,7 @@ class ProjectQueries:
     async def pm_ticket(self, identity):
         """Compact PM-facing projection of the same selected-run facts."""
         from .queries import TicketQueries
-        tickets = TicketQueries(self.store)
+        tickets = TicketQueries(self.store, work_time=self.work_time)
         # This is model context, not the GUI's full ticket detail or export.
         # Do not send snapshots, step contexts, historical discussions, or job logs.
         ticket = await tickets.find_ticket(identity)
@@ -96,6 +97,7 @@ class ProjectQueries:
                 (ticket["id"],),
             ),
         }
+        result["ticket"]["work_time"] = await tickets.work_time.summary(ticket["id"])
         if not run:
             return result
 

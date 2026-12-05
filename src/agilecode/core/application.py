@@ -50,15 +50,17 @@ class Application:
         self.closed = False
         self.migration_backup = None
         from agilecode.application.coordination import ProjectCoordinator
+        from agilecode.application.work_time import TicketWorkTime
         from agilecode.application.query_views import ProjectQueries
         from agilecode.application.services.catalog import CatalogService
         from agilecode.application.services.artifacts import ArtifactService
         from agilecode.application.services.jobs import JobService
         from .pm_profiles import PMProfileLibrary
-        self.coordinator = ProjectCoordinator()
+        self.work_time = TicketWorkTime(self.store)
+        self.coordinator = ProjectCoordinator(work_time=self.work_time)
         self.config.coordinator = self.coordinator
         self.project_queries = ProjectQueries(self.store, lambda: self.config.settings.conversation_page_size,
-            activity_snapshot=self._conversation_activity_snapshot)
+            activity_snapshot=self._conversation_activity_snapshot, work_time=self.work_time)
         self.profiles = PMProfileLibrary(self.global_root)
         self.profiles.coordinator = self.coordinator
         self.catalog = CatalogService(self.config, self.skills, self.profiles)
@@ -92,7 +94,7 @@ class Application:
         from agilecode.application.services.workspace import WorkspaceOperations
         async def source_for_ticket(identity):
             return await self.discussion.source_for_ticket(identity) if self.discussion else None
-        self.ticket_queries = TicketQueries(self.store, tasks=self.tasks,
+        self.ticket_queries = TicketQueries(self.store, tasks=self.tasks, work_time=self.work_time,
             source_for_ticket=source_for_ticket,
             activities=lambda ticket_id: tuple(self.coordinator.activities.get(ticket_id, ())))
         self.tickets = TicketOperations(self.store, self.config, self.events, self.coordinator,
