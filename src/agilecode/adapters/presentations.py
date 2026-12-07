@@ -123,7 +123,6 @@ class DeckEdit(DataModel):
 class WritePresentationArgs(DataModel):
     path: str = Field(min_length=1, description="Worktree-relative .pptx file.")
     create: bool = False
-    expected_hash: str | None = Field(default=None, description="Hash from read_presentation or the previous write; required for edits.")
     template_path: str | None = Field(default=None, description="Optional existing .pptx to copy when creating a new deck.")
     edits: list[DeckEdit] = Field(default_factory=list, description="Apply in order; slide positions and shape IDs refer to the current deck.")
 
@@ -382,15 +381,14 @@ def _apply(workspace, deck, edit):
     raise AgileCodeError(f"Unknown presentation edit: {action}")
 
 
-def write_presentation(workspace, *, path, create=False, expected_hash=None, template_path=None, edits=()):
+def write_presentation(workspace, *, path, create=False, template_path=None, edits=()):
     from agilecode.adapters.workspace import digest
 
     target = _target(workspace, path, write=True)
+    expected_hash = None
     if create:
         if target.exists():
             raise Conflict("Create-only presentation write refused: file already exists.")
-        if expected_hash is not None:
-            raise Conflict("A new presentation cannot have an expected file hash.")
         deck = load_deck(_target(workspace, template_path).read_bytes()) if template_path else Presentation()
         if not template_path:
             deck.slide_width = Inches(13.333333)
@@ -401,8 +399,7 @@ def write_presentation(workspace, *, path, create=False, expected_hash=None, tem
         if not target.is_file():
             raise AgileCodeError("Presentation does not exist; use create=true to create it.")
         data = target.read_bytes()
-        if expected_hash is None or digest(data) != expected_hash:
-            raise Conflict("The presentation changed or its expected hash was omitted. Read it again.")
+        expected_hash = digest(data)
         deck = load_deck(data)
     results = []
     for edit in edits:

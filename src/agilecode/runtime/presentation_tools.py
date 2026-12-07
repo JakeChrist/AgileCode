@@ -20,8 +20,8 @@ class WritePresentationTool(WorkspaceWriteTool):
     name = "write_presentation"
     description = (
         "Create or edit a real editable .pptx in this ticket worktree. "
-        "Use create=true for a new deck or supply the expected_hash from read_presentation "
-        "or the previous write. Apply ordered edits: resize in inches, set Office theme, "
+        "Use create=true for a new deck; otherwise edits apply to the current deck. "
+        "Apply ordered edits: resize in inches, set Office theme, "
         "add/edit/remove/reorder slides, add/replace/remove elements by shape_id. "
         "Elements include positioned text, native shapes, images, lines/arrows, tables and charts. "
         "Slide numbers are one-based; notes and background are editable. "
@@ -37,8 +37,7 @@ class ReadPresentationTool(Tool):
     name = "read_presentation"
     description = (
         "Inspect an editable .pptx. Omit slide for dimensions, layouts and slide text/notes summaries; "
-        "specify a one-based slide number for its element IDs, geometry, formatting, tables, and charts. "
-        "Returns the exact file hash for subsequent edits."
+        "specify a one-based slide number for its element IDs, geometry, formatting, tables, and charts."
     )
     arguments = ReadPresentationArgs
 

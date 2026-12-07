@@ -58,6 +58,7 @@ async def test_native_presentation_roundtrip_and_edit(tmp_path):
     writer = WritePresentationTool(work, asyncio.Lock())
     reader = ReadPresentationTool(work)
     assert writer.schema()["function"]["name"] == "write_presentation"
+    assert "expected_hash" not in writer.schema()["function"]["parameters"]["properties"]
     result = await writer.execute(edit_args(create=True, edits=[
         {"action": "resize", "width": 13.333333, "height": 7.5},
         {"action": "theme", "theme": {"heading_font": "Liberation Sans", "colors": {"accent1": "#205E89"}}},
@@ -99,7 +100,7 @@ async def test_native_presentation_roundtrip_and_edit(tmp_path):
     assert second["elements"][0]["rows"][1] == ["Accuracy", "98%"]
     assert second["elements"][1]["chart"]["series"][0]["values"] == [4, 7]
 
-    updated = await writer.execute(edit_args(expected_hash=result["hash"], edits=[
+    updated = await writer.execute(edit_args(edits=[
         {"action": "replace_element", "slide": 1, "shape_id": first["elements"][0]["shape_id"],
             "element": slide_element("text", text="Revised architecture")},
         {"action": "remove_element", "slide": 1, "shape_id": first["elements"][3]["shape_id"]},
@@ -113,11 +114,40 @@ async def test_native_presentation_roundtrip_and_edit(tmp_path):
     assert final.slides[1].shapes[0].text == "Revised architecture"
     assert final.slides[1].notes_slide.notes_text_frame.text == "Revised notes."
     assert len(final.slides[1].shapes) == 3
+    # A subsequent edit needs neither a new read nor a hash from the previous write.
+    latest = await writer.execute(edit_args(edits=[
+        {"action": "remove_slide", "slide": 1},
+    ]), "edit-again")
+    assert latest["slide_count"] == 1
+    assert latest["before_hash"] == updated["hash"]
+    assert Presentation(work.root / "review.pptx").slides[0].shapes[0].text == "Revised architecture"
     with pytest.raises(Conflict):
-        await writer.execute(edit_args(expected_hash=result["hash"], edits=[
-            {"action": "remove_slide", "slide": 1},
-        ]), "stale")
-    assert len(Presentation(work.root / "review.pptx").slides) == 2
+        await writer.execute(edit_args(create=True), "create-existing")
+    assert (await reader.execute(ReadPresentationArgs(path="review.pptx").model_dump(), "read-again"))["hash"] == latest["hash"]
+
+
+@pytest.mark.asyncio
+async def test_presentation_write_detects_external_change(tmp_path, monkeypatch):
+    work = workspace(tmp_path)
+    writer = WritePresentationTool(work, asyncio.Lock())
+    await writer.execute(edit_args(create=True, edits=[{"action": "add_slide"}]), "create")
+    target = work.root / "review.pptx"
+    external = Presentation(target)
+    external.slides.add_slide(external.slide_layouts[0])
+    replacement = BytesIO()
+    external.save(replacement)
+    external_bytes = replacement.getvalue()
+    original_save = work._save
+
+    def concurrent_save(path, data, expected_hash, *, create=False):
+        # Simulate an external writer after the edit has loaded the deck.
+        path.write_bytes(external_bytes)
+        return original_save(path, data, expected_hash, create=create)
+
+    monkeypatch.setattr(work, "_save", concurrent_save)
+    with pytest.raises(Conflict):
+        await writer.execute(edit_args(edits=[{"action": "remove_slide", "slide": 1}]), "conflict")
+    assert target.read_bytes() == external_bytes
 
 
 @pytest.mark.asyncio
