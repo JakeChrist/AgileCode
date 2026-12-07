@@ -7,11 +7,7 @@ import shutil
 from copy import deepcopy
 
 from agilecode.core.types import Team
-from agilecode.core.defaults import (
-    requirements_engineering_team, standard_team, systems_architecture_team,
-    technical_communications_team,
-)
-from agilecode.adapters.store import decode, encode
+from agilecode.core.defaults import BUILTIN_TEAMS_ROOT, load_team
 from agilecode.adapters.config_lock import atomic_json, atomic_bytes
 from .configuration import _check, _read, _UNSET, configuration_write
 
@@ -29,33 +25,23 @@ class CatalogService:
         return self.configuration.coordinator
 
     async def list_teams(self) -> list[dict]:
-        result = [
-            {"ref": "builtin:standard", "scope": "builtin", "team": standard_team().model_dump(mode="json")},
-            {
-                "ref": "builtin:requirements-engineering",
-                "scope": "builtin",
-                "team": requirements_engineering_team().model_dump(mode="json"),
-            },
-            {
-                "ref": "builtin:systems-architecture",
-                "scope": "builtin",
-                "team": systems_architecture_team().model_dump(mode="json"),
-            },
-            {
-                "ref": "builtin:technical-communications",
-                "scope": "builtin",
-                "team": technical_communications_team().model_dump(mode="json"),
-            },
-        ]
-        for path in sorted((self.configuration.root / "teams").glob("*.json")):
-            try:
-                team = Team.model_validate_json(path.read_text())
-                result.append({"ref": f"global:{team.id}", "scope": "global", "team": team.model_dump(mode="json")})
-            except Exception as exc:
-                result.append({"ref": f"invalid:{path.name}", "scope": "global", "error": str(exc)})
-        for row in await self.configuration.store.query("SELECT * FROM teams ORDER BY id"):
-            team = Team.model_validate_json(row["data"])
-            result.append({"ref": f"project:{team.id}", "scope": "project", "team": team.model_dump(mode="json")})
+        result = []
+        roots = (
+            ("builtin", BUILTIN_TEAMS_ROOT),
+            ("global", self.configuration.root / "teams"),
+            ("project", self.configuration.store.path.parent / "teams"),
+        )
+        for scope, root in roots:
+            paths = sorted(root.glob("*.json"))
+            if scope == "builtin":
+                # Preserve the standard team's existing first position in the catalog.
+                paths.sort(key=lambda path: path.name != "standard.json")
+            for path in paths:
+                try:
+                    team = load_team(path)
+                    result.append({"ref": f"{scope}:{team.id}", "scope": scope, "team": team.model_dump(mode="json")})
+                except Exception as exc:
+                    result.append({"ref": f"invalid:{path.name}", "scope": scope, "error": str(exc)})
         self.configuration._team_base.update({item["ref"]: deepcopy(item["team"]) for item in result if "team" in item})
         return result
 
@@ -71,21 +57,17 @@ class CatalogService:
         baseline = self.configuration._team_base.get(ref) if expected is _UNSET else expected
         value = team.model_dump(mode="json")
         if scope == "global":
-            path = self.configuration.root / "teams" / f"{team.id}.json"
-            with shared_file_lock(self.configuration.root / "teams" / ".catalog"):
-                raw = _read(path, None)
-                current = Team.model_validate(raw).model_dump(mode="json") if raw is not None else None
-                _check(current, baseline, f"Team {ref!r}")
-                atomic_json(path, value)
+            root = self.configuration.root / "teams"
         elif scope == "project":
-            def write(conn):
-                row = conn.execute("SELECT data FROM teams WHERE id=?", (team.id,)).fetchone()
-                current = Team.model_validate_json(row[0]).model_dump(mode="json") if row else None
-                _check(current, baseline, f"Team {ref!r}")
-                conn.execute("INSERT INTO teams(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,revision=revision+1", (team.id, encode(value)))
-            await self.configuration.store.transaction(write)
+            root = self.configuration.store.path.parent / "teams"
         else:
             raise AgileCodeError("Built-in teams are immutable. Save a global or project copy.")
+        path = root / f"{team.id}.json"
+        with shared_file_lock(root / ".catalog"):
+            raw = _read(path, None)
+            current = Team.model_validate(raw).model_dump(mode="json") if raw is not None else None
+            _check(current, baseline, f"Team {ref!r}")
+            atomic_json(path, value)
         self.configuration._team_base[ref] = deepcopy(value)
         return ref
 

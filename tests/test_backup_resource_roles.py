@@ -472,3 +472,21 @@ async def test_domain_only_backup_retains_unverified_analysis_worktree(repositor
             assert (Path(facts["run"]["workspace"]) / "unreviewed-analysis.txt").read_text() == "Preserve these uncommitted results.\n"
         finally:
             await reopened.close()
+
+
+async def test_project_team_json_is_preserved_by_backup_and_restore(backup_host, tmp_path):
+    team = standard_team().model_copy(update={"id": "project-copy"})
+    path = backup_host.storage / "teams" / "project-copy.json"
+    path.parent.mkdir()
+    path.write_text(team.model_dump_json(), encoding="utf-8")
+
+    archive = tmp_path / "team-files.zip"
+    await backup_host.service.create(archive)
+    with zipfile.ZipFile(archive) as saved:
+        assert saved.read("project_teams/project-copy.json") == path.read_bytes()
+        assert "project_teams/.catalog.lock" not in saved.namelist()
+
+    destination = tmp_path / "restored-team-files"
+    await restore_backup(archive, destination)
+    restored = destination / ".agilecode" / "teams" / "project-copy.json"
+    assert restored.read_bytes() == path.read_bytes()

@@ -158,13 +158,14 @@ YourProject/
         worktrees/
         integration/
         artifacts/
+        teams/
         skills/
     src/ ...
 ```
 
 Existing Project Manager settings and state under the former `.agile_code/project_manager/` location are moved into `.agilecode/project_manager/` automatically when the project is opened. If both locations already contain Project Manager data, startup stops without overwriting either copy.
 
-The one project SQLite database stores tickets, team copies, run definitions, attempts, conversations, tool records, waits, evidence and checkpoint/integration metadata. Source trees and bulky artifacts remain files. Private checkpoint refs live in the project's normal Git object store. There is no per-ticket database or separate JSONL transcript authority.
+The one project SQLite database stores tickets, run definitions (including team and procedure snapshots), attempts, conversations, tool records, waits, evidence and checkpoint/integration metadata. Team definitions are stored as JSON files instead. Source trees and bulky artifacts remain files. Private checkpoint refs live in the project's normal Git object store. There is no per-ticket database or separate JSONL transcript authority.
 
 Global settings and teams live in AgileCode's own home directory, not arbitrary user folders. Project-local settings override the saved global defaults. **Saving a project settings document saves a complete project override**; later global changes do not replace those fields until the project override is reset. Global and project team references remain explicit, such as `global:my-team` and `project:my-team`.
 
@@ -231,7 +232,9 @@ The engine can enforce ordering and recorded evidence. It cannot guarantee that 
 
 # 8. Configure teams and processes
 
-A team owns its members and all attached processes. A process step references a member of that same team. Save the **whole team bundle** globally for reuse or project-locally for a project-specific copy. Built-in definitions are not overwritten; clone the standard bundle under a new ID.
+A team owns its members and all attached processes. A process step references a member of that same team. All team definitions use the same JSON format: packaged built-ins in `agilecode/resources/teams/`, reusable global definitions in `~/.agilecode/teams/<team-id>.json`, and project-specific definitions in `<project>/.agilecode/teams/<team-id>.json`. Save the **whole team bundle** globally for reuse or project-locally for a project-specific copy. Built-in definitions are not overwritten; clone the standard bundle under a new ID. A valid JSON team file can also be copied directly into either writable teams directory.
+
+Existing run snapshots are unchanged by edits to team files. No automatic conversion of legacy project team database entries is performed. If a project has such definitions, export them using the previous AgileCode version before upgrading and save them with the new version using `teams save <file> --scope project`, retaining their IDs.
 
 The first-release team editor is a validated JSON editor with scope selection, not a graphical process designer. Exporting, editing and saving the same bundle through the CLI is also supported:
 
@@ -542,7 +545,7 @@ A second host cannot bypass an active project's engine lock. This release does n
 
 # 18. Back up, restore and export
 
-A portable backup contains a coherent SQLite snapshot, retained artifacts, project skills, copies of global team/skill bundles and a Git bundle containing committed history and private refs. For interrupted uncommitted ticket work, the backup creates a recovery checkpoint before bundling.
+A portable backup contains a coherent SQLite snapshot, retained artifacts, project teams and skills, copies of global team/skill bundles and a Git bundle containing committed history and private refs. For interrupted uncommitted ticket work, the backup creates a recovery checkpoint before bundling.
 
 Backups require an **idle engine**, no live jobs and a clean original checkout. Close the active GUI/CLI run and reopen the project without resuming work before invoking backup. Unrelated uncommitted files in the original checkout, caches, active shell memory and environment credentials are not captured.
 

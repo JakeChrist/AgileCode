@@ -99,7 +99,8 @@ class BackupService:
         # themselves are not portable content. Hold through DB/Git/file copying.
         paths = [self.global_root / "settings.json", self.global_root / "providers.json",
                  self.global_root / "teams" / ".catalog", self.global_root / "skills" / ".catalog",
-                 self.global_root / "project_manager" / "profiles" / ".catalog"]
+                 self.global_root / "project_manager" / "profiles" / ".catalog",
+                 self.storage / "teams" / ".catalog"]
         with ExitStack() as locks, tempfile.TemporaryDirectory(prefix="agilecode-backup-") as temporary:
             for path in sorted(paths):
                 locks.enter_context(shared_file_lock(path))
@@ -116,6 +117,7 @@ class BackupService:
             lock_files = {path.with_name(path.name + ".lock") for path in paths}
             for folder, prefix in ((self.storage / "artifacts", "artifacts"),
                                    (self.storage / "skills", "project_skills"),
+                                   (self.storage / "teams", "project_teams"),
                                    (self.pm_root, "project_manager"),
                                    (self.global_root / "teams", "global_teams"),
                                    (self.global_root / "skills", "global_skills")):
@@ -239,6 +241,7 @@ async def _restore(source, destination):
         shutil.copy2(archive / "agilecode.db", storage / "agilecode.db")
         for prefix, target in (("artifacts", storage / "artifacts"), ("project_skills", storage / "skills"),
                                ("project_manager", storage / "project_manager"),
+                               ("project_teams", storage / "teams"),
                                ("global_teams", storage / "recovered_global" / "global_teams"),
                                ("global_skills", storage / "recovered_global" / "global_skills")):
             if (archive / prefix).exists():
