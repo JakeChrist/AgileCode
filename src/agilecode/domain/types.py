@@ -111,10 +111,27 @@ class ProviderPool(DataModel):
         return self
 
 
+PRESENTATION_WRITE_TOOL_NAMES = (
+    "create_presentation",
+    "resize_presentation",
+    "set_presentation_theme",
+    "add_slide",
+    "edit_slide",
+    "move_slide",
+    "remove_slide",
+    "add_text",
+    "add_shape",
+    "add_image",
+    "add_line",
+    "add_table",
+    "add_chart",
+    "remove_element",
+)
+
 NATIVE_TOOL_NAMES = (
     "get_ticket", "list_files", "read_file", "code_search",
     "write_file", "edit_file", "move_path", "delete_path",
-    "write_presentation", "read_presentation", "render_presentation",
+    "read_presentation", "render_presentation", *PRESENTATION_WRITE_TOOL_NAMES,
     "run_command", "read_job_output", "stop_job", "read_artifact",
     "git_command", "load_skill", "create_ticket",
     "update_progress", "record_check", "ask_user", "finish_step",
@@ -153,7 +170,9 @@ class TeamMember(DataModel):
         for name in value:
             if not name or name.strip() != name or name in LEGACY_ALLOWED_TOOL_GROUPS or any(c in name for c in "*?[]"):
                 raise ValueError("allowed_tools requires explicit tool names, not categories or wildcard patterns.")
-        return list(dict.fromkeys(value))
+        # Old saved team definitions granted the entire presentation-writing capability.
+        return list(dict.fromkeys(tool for name in value for tool in
+                                  (PRESENTATION_WRITE_TOOL_NAMES if name == "write_presentation" else (name,))))
 
 
 StepKind = Literal["understand", "requirements", "architecture", "plan", "implement", "verify_design", "verify", "review", "commit", "analysis"]
@@ -388,6 +407,7 @@ __all__ = [
     "ProviderConfig",
     "ProviderPool",
     "NATIVE_TOOL_NAMES",
+    "PRESENTATION_WRITE_TOOL_NAMES",
     "DEFAULT_MEMBER_TOOL_NAMES",
     "LEGACY_ALLOWED_TOOL_GROUPS",
     "TeamMember",

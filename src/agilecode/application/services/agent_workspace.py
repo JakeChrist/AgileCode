@@ -11,12 +11,13 @@ import asyncio
 from agilecode.adapters.store import decode, encode
 from agilecode.application.coordination import settle
 from agilecode.application.cancellation import cancellation_checkpoint, current_cancellation, OperationInterrupted
-from agilecode.core.types import Conflict, NeedsReview, now
+from agilecode.core.types import Conflict, NeedsReview, PRESENTATION_WRITE_TOOL_NAMES, now
 
 
 WORKSPACE_OPERATIONS = {"write_file": "write", "edit_file": "edit",
                         "move_path": "move", "delete_path": "delete",
-                        "write_presentation": "write_presentation"}
+                        "write_presentation": "write_presentation",
+                        **dict.fromkeys(PRESENTATION_WRITE_TOOL_NAMES, "write_presentation")}
 
 
 def _arguments(operation, args):
@@ -24,6 +25,9 @@ def _arguments(operation, args):
     if operation == "write_file":
         args.setdefault("expected_hash", None)
         args.setdefault("create", False)
+    elif operation in PRESENTATION_WRITE_TOOL_NAMES:
+        from agilecode.adapters.presentation_commands import presentation_command_args
+        args = presentation_command_args(operation, args)
     elif operation == "write_presentation":
         from agilecode.adapters.presentations import WritePresentationArgs
         args = WritePresentationArgs.model_validate(args).model_dump(mode="json")

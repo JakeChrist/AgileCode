@@ -3,7 +3,7 @@ from __future__ import annotations
 from agilecode.adapters.workspace import Workspace
 from agilecode.runtime import tools as toolset
 from agilecode.runtime.tools import Tool, ToolManager, ListFilesTool, ReadFileTool, CodeSearchTool, LoadSkillTool, CreateTicketTool
-from agilecode.runtime.presentation_tools import WritePresentationTool, ReadPresentationTool, RenderPresentationTool
+from agilecode.runtime.presentation_tools import presentation_write_tools, ReadPresentationTool, RenderPresentationTool
 from agilecode.runtime.pm_tools import PM_SESSION_ID
 from agilecode.runtime.pm_tools import EmptyArgs, TicketArgs, StepAttemptArgs, StepConversationArgs, TicketFileArgs, TicketFileListArgs, TicketNoteArgs, CancelTicketArgs, ArchiveTicketArgs, StartTicketArgs, ListTicketsArgs, EpicArgs, CreateEpicArgs, UpdateEpicArgs, CreateTicketArgs, EditTicketArgs, MoveTicketArgs, DependencyArgs, AnswerTicketArgs, PMStateArgs, BeginCheckpointReviewArgs, GitArgs, CallbackTool, ProjectGitCommandTool
 
@@ -95,7 +95,7 @@ def ticket_tools(processor, step, ctx, runtime, *, wait, gate, commit):
         toolset.ReadFileTool(runtime.workspace),
         ReadPresentationTool(runtime.workspace),
         RenderPresentationTool(runtime.workspace, processor.store, ctx.ticket["id"]),
-        WritePresentationTool(runtime.workspace, runtime.write_lock, store=processor.store),
+        *presentation_write_tools(runtime.workspace, runtime.write_lock, store=processor.store),
         toolset.CodeSearchTool(runtime.workspace, processor.git, processor.settings),
         toolset.WriteFileTool(runtime.workspace, runtime.write_lock, store=processor.store),
         toolset.EditFileTool(runtime.workspace, runtime.write_lock, store=processor.store),

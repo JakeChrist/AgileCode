@@ -56,7 +56,7 @@ Requirements:
 * A compatible language-model provider
 * PySide6 for the desktop interface
 
-Presentation authoring is available through the native `write_presentation`, `read_presentation`, and `render_presentation` tools. Editable slide decks use the `.pptx` format and are ordinary project files. Built-in ticket teams can author and inspect presentations; custom teams can select the new tools in the existing team tool settings. The Project Manager can read the finished presentation and its speaker notes.
+Presentation authoring uses focused native tools such as `create_presentation`, `add_slide`, `add_text`, `add_table`, and `add_chart`, plus `read_presentation` and `render_presentation`. Editable slide decks use the `.pptx` format and are ordinary project files. Built-in ticket teams can author and inspect presentations; custom teams can select the new tools in the existing team tool settings. The Project Manager can read the finished presentation and its speaker notes.
 
 To render actual slides locally on Linux Mint or Ubuntu (including formal engineering checkpoint presentations), install:
 

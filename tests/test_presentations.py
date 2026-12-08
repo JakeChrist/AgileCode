@@ -18,13 +18,14 @@ from agilecode.adapters.store import encode
 from agilecode.adapters.workspace import Workspace
 from agilecode.core.application import Application
 from agilecode.core.defaults import standard_team, requirements_engineering_team, systems_architecture_team
-from agilecode.core.types import Conflict, NATIVE_TOOL_NAMES
+from agilecode.core.types import AgileCodeError, Conflict, NATIVE_TOOL_NAMES, PRESENTATION_WRITE_TOOL_NAMES, Settings, TeamMember
+from agilecode.application.services.agent_workspace import AgentWorkspaceOperations, recover_workspace_operation
 from agilecode.runtime.presentation_tools import (
-    ReadPresentationTool, RenderPresentationTool, WritePresentationTool,
+    ReadPresentationTool, RenderPresentationTool, presentation_write_tools,
     attach_rendered_slides,
 )
 from conftest import ScriptClient
-from test_tool_system import call, manager, request
+from test_tool_system import call, manager, request, store
 
 
 def workspace(tmp_path):
@@ -42,24 +43,121 @@ def slide_element(kind, **kwargs):
 
 
 def test_presentation_tools_are_available_to_builtin_ticket_teams():
-    names = {"write_presentation", "read_presentation", "render_presentation"}
+    names = {"read_presentation", "render_presentation", *PRESENTATION_WRITE_TOOL_NAMES}
     assert names <= set(NATIVE_TOOL_NAMES)
     for team in (standard_team(), requirements_engineering_team(), systems_architecture_team()):
         assert any(names <= set(member.allowed_tools) for member in team.members)
         for member in team.members:
-            if "write_presentation" in member.allowed_tools:
+            if set(PRESENTATION_WRITE_TOOL_NAMES) & set(member.allowed_tools):
                 assert "write_file" in member.allowed_tools
+
+
+def test_focused_presentation_tool_schemas_and_legacy_permissions(tmp_path):
+    work = workspace(tmp_path)
+    tools = {tool.name: tool for tool in presentation_write_tools(work, asyncio.Lock())}
+    assert set(tools) == set(PRESENTATION_WRITE_TOOL_NAMES)
+    box = {"path", "slide", "x", "y", "width", "height"}
+    expected = {
+        "create_presentation": {"path"},
+        "resize_presentation": {"path", "width", "height"},
+        "set_presentation_theme": {"path"},
+        "add_slide": {"path"},
+        "edit_slide": {"path", "slide"},
+        "move_slide": {"path", "slide", "to_index"},
+        "remove_slide": {"path", "slide"},
+        "add_text": box | {"text"},
+        "add_shape": box,
+        "add_image": box | {"image_path"},
+        "add_line": {"path", "slide", "x", "y", "x2", "y2"},
+        "add_table": box | {"rows"},
+        "add_chart": box | {"categories", "series"},
+        "remove_element": {"path", "slide", "shape_id"},
+    }
+    for name, required in expected.items():
+        schema = tools[name].schema()["function"]["parameters"]
+        assert set(schema["required"]) == required
+        assert not {"action", "element", "edits", "expected_hash"} & set(schema["properties"])
+    with pytest.raises(AgileCodeError, match="line 1 column"):
+        tools["add_table"].validate('{"path":')
+    member = TeamMember(id="test", name="Test", system_prompt="Test", allowed_tools=["read_file", "write_presentation"])
+    assert set(member.allowed_tools) == {"read_file", *PRESENTATION_WRITE_TOOL_NAMES}
+    settings = Settings(autonomy="full", tool_rules={"write_presentation": "deny"})
+    assert all(tool.decision(settings, {}) == "deny" for tool in tools.values())
+
+
+@pytest.mark.asyncio
+async def test_focused_presentation_commands_and_errors(tmp_path, store):
+    work = workspace(tmp_path)
+    tools = manager(store, presentation_write_tools(work, asyncio.Lock(), store=store))
+    path = {"path": "review.pptx"}
+    box = {**path, "slide": 1, "x": 1, "y": 1, "width": 4, "height": 1}
+    number = 0
+
+    async def invoke(name, args):
+        nonlocal number
+        number += 1
+        identity = f"presentation-{number}"
+        await request(store, identity)
+        return (await tools.execute(call(name, args), identity)).payload
+
+    async def succeeds(name, args):
+        payload = await invoke(name, args)
+        assert payload["status"] == "ok", payload
+        return payload["data"]
+
+    async def fails(name, args, *messages):
+        before = (work.root / "review.pptx").read_bytes()
+        payload = await invoke(name, args)
+        assert payload["status"] == "error", payload
+        for message in messages:
+            assert message in payload["error"]["message"], payload
+        assert (work.root / "review.pptx").read_bytes() == before
+
+    assert (await succeeds("create_presentation", path))["slide_count"] == 0
+    await succeeds("resize_presentation", {**path, "width": 13.333, "height": 7.5})
+    await succeeds("set_presentation_theme", {**path, "heading_font": "Liberation Sans"})
+    await succeeds("add_slide", {**path, "notes": "Notes"})
+    await fails("write_presentation", path, "has been replaced", "add_table", "No changes were made")
+    await fails("add_table", box, "rows: Field required", "Required arguments:", "No changes were made")
+    await fails("add_table", {**box, "rows": [["A", "B"], ["C"]]}, "row 2 contains 1 cells", "expected 2 cells")
+    await fails("add_chart", {**box, "categories": ["A", "B"], "series": [{"name": "Score", "values": [1]}]}, "series 1", "expected 2")
+    await fails("add_text", {**box, "slide": 2, "text": "Missing"}, "Slide 2 does not exist", "1 through 1")
+    await fails("add_image", {**box, "image_path": "missing.png"}, "missing.png", "does not exist")
+    await fails("create_presentation", path, "already exists")
+    text = await succeeds("add_text", {**box, "text": "Title"})
+    shape_id = text["edits"][0]["shape_id"]
+    await succeeds("add_text", {**box, "text": "Revised", "replace_shape_id": shape_id})
+    shape = await succeeds("add_shape", {**box, "shape": "ellipse"})
+    await succeeds("remove_element", {**path, "slide": 1, "shape_id": shape["edits"][0]["shape_id"]})
+    Image.new("RGB", (20, 20), "white").save(work.root / "picture.png")
+    await succeeds("add_image", {**box, "image_path": "picture.png"})
+    await succeeds("add_line", {**path, "slide": 1, "x": 1, "y": 1, "x2": 2, "y2": 2, "arrow": True})
+    await succeeds("add_table", {**box, "rows": [["A", "B"], ["C", "D"]]})
+    await succeeds("add_chart", {**box, "categories": ["A"], "series": [{"name": "Score", "values": [1]}]})
+    await succeeds("edit_slide", {**path, "slide": 1, "notes": "Revised notes"})
+    await succeeds("add_slide", path)
+    await succeeds("move_slide", {**path, "slide": 2, "to_index": 1})
+    await succeeds("remove_slide", {**path, "slide": 1})
+    deck = Presentation(work.root / "review.pptx")
+    assert len(deck.slides) == 1
+    assert deck.slides[0].shapes[0].text == "Revised"
+    assert any(shape.has_table for shape in deck.slides[0].shapes)
+    assert any(shape.has_chart for shape in deck.slides[0].shapes)
+    assert deck.slides[0].notes_slide.notes_text_frame.text == "Revised notes"
+    # Specialized tools use the same durable workspace receipts as other writes.
+    result = await invoke("add_slide", path)
+    assert result["status"] == "ok"
+    execution = await store.get("tools", result["_execution_id"])
+    assert await recover_workspace_operation(store, execution) == result
 
 
 @pytest.mark.asyncio
 async def test_native_presentation_roundtrip_and_edit(tmp_path):
     work = workspace(tmp_path)
     Image.new("RGB", (100, 60), "#5D91B3").save(work.root / "diagram.png")
-    writer = WritePresentationTool(work, asyncio.Lock())
+    writer = AgentWorkspaceOperations(work, asyncio.Lock())
     reader = ReadPresentationTool(work)
-    assert writer.schema()["function"]["name"] == "write_presentation"
-    assert "expected_hash" not in writer.schema()["function"]["parameters"]["properties"]
-    result = await writer.execute(edit_args(create=True, edits=[
+    result = await writer.execute("write_presentation", edit_args(create=True, edits=[
         {"action": "resize", "width": 13.333333, "height": 7.5},
         {"action": "theme", "theme": {"heading_font": "Liberation Sans", "colors": {"accent1": "#205E89"}}},
         {"action": "add_slide", "background": "#FFFFFF", "notes": "Explain the selected architecture."},
@@ -100,7 +198,7 @@ async def test_native_presentation_roundtrip_and_edit(tmp_path):
     assert second["elements"][0]["rows"][1] == ["Accuracy", "98%"]
     assert second["elements"][1]["chart"]["series"][0]["values"] == [4, 7]
 
-    updated = await writer.execute(edit_args(edits=[
+    updated = await writer.execute("write_presentation", edit_args(edits=[
         {"action": "replace_element", "slide": 1, "shape_id": first["elements"][0]["shape_id"],
             "element": slide_element("text", text="Revised architecture")},
         {"action": "remove_element", "slide": 1, "shape_id": first["elements"][3]["shape_id"]},
@@ -115,22 +213,22 @@ async def test_native_presentation_roundtrip_and_edit(tmp_path):
     assert final.slides[1].notes_slide.notes_text_frame.text == "Revised notes."
     assert len(final.slides[1].shapes) == 3
     # A subsequent edit needs neither a new read nor a hash from the previous write.
-    latest = await writer.execute(edit_args(edits=[
+    latest = await writer.execute("write_presentation", edit_args(edits=[
         {"action": "remove_slide", "slide": 1},
     ]), "edit-again")
     assert latest["slide_count"] == 1
     assert latest["before_hash"] == updated["hash"]
     assert Presentation(work.root / "review.pptx").slides[0].shapes[0].text == "Revised architecture"
     with pytest.raises(Conflict):
-        await writer.execute(edit_args(create=True), "create-existing")
+        await writer.execute("write_presentation", edit_args(create=True), "create-existing")
     assert (await reader.execute(ReadPresentationArgs(path="review.pptx").model_dump(), "read-again"))["hash"] == latest["hash"]
 
 
 @pytest.mark.asyncio
 async def test_presentation_write_detects_external_change(tmp_path, monkeypatch):
     work = workspace(tmp_path)
-    writer = WritePresentationTool(work, asyncio.Lock())
-    await writer.execute(edit_args(create=True, edits=[{"action": "add_slide"}]), "create")
+    writer = AgentWorkspaceOperations(work, asyncio.Lock())
+    await writer.execute("write_presentation", edit_args(create=True, edits=[{"action": "add_slide"}]), "create")
     target = work.root / "review.pptx"
     external = Presentation(target)
     external.slides.add_slide(external.slide_layouts[0])
@@ -146,7 +244,7 @@ async def test_presentation_write_detects_external_change(tmp_path, monkeypatch)
 
     monkeypatch.setattr(work, "_save", concurrent_save)
     with pytest.raises(Conflict):
-        await writer.execute(edit_args(edits=[{"action": "remove_slide", "slide": 1}]), "conflict")
+        await writer.execute("write_presentation", edit_args(edits=[{"action": "remove_slide", "slide": 1}]), "conflict")
     assert target.read_bytes() == external_bytes
 
 
@@ -154,9 +252,9 @@ async def test_presentation_write_detects_external_change(tmp_path, monkeypatch)
 @pytest.mark.skipif(not (shutil.which("libreoffice") or shutil.which("soffice")), reason="LibreOffice is not installed")
 async def test_render_real_deck_with_isolated_profiles(tmp_path):
     work = workspace(tmp_path)
-    writer = WritePresentationTool(work, asyncio.Lock())
+    writer = AgentWorkspaceOperations(work, asyncio.Lock())
     for name, title in [("a.pptx", "Architecture"), ("b.pptx", "Verification")]:
-        await writer.execute(edit_args(name, create=True, edits=[
+        await writer.execute("write_presentation", edit_args(name, create=True, edits=[
             {"action": "add_slide", "background": "#FFFFFF"},
             {"action": "add_element", "slide": 1, "element": slide_element("text", text=title)},
             {"action": "add_slide", "notes": "Notes must not replace the slide."},
@@ -182,8 +280,8 @@ async def test_render_tool_attaches_real_image_only_when_requested(repository, t
     try:
         ticket = await app.create_ticket("Review", "Prepare a presentation.")
         work = Workspace(repository, repository, tmp_path / "global")
-        writer = WritePresentationTool(work, asyncio.Lock(), store=app.store)
-        await writer.execute(edit_args(create=True, edits=[
+        writer = AgentWorkspaceOperations(work, asyncio.Lock(), store=app.store)
+        await writer.execute("write_presentation", edit_args(create=True, edits=[
             {"action": "add_slide"},
             {"action": "add_element", "slide": 1, "element": slide_element("text", text="Review")},
         ]), "presentation-write")

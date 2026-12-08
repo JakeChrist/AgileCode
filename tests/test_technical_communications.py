@@ -10,7 +10,7 @@ from pypdf import PdfWriter
 
 from agilecode.core.application import Application
 from agilecode.core.defaults import technical_communications_team
-from agilecode.core.types import Settings, NATIVE_TOOL_NAMES
+from agilecode.core.types import Settings, NATIVE_TOOL_NAMES, PRESENTATION_WRITE_TOOL_NAMES
 from conftest import ScriptClient
 
 
@@ -53,7 +53,7 @@ def test_technical_communications_team_roles_processes_and_tools():
         assert {"get_ticket", "read_file", "finish_step"} <= set(member.allowed_tools)
         assert "Do not perform independent engineering assessment" in member.system_prompt
     for role in ("technical-writer", "technical-illustrator", "technical-editor"):
-        assert {"write_presentation", "read_presentation", "render_presentation"} <= set(
+        assert {"read_presentation", "render_presentation", *PRESENTATION_WRITE_TOOL_NAMES} <= set(
             team.member(role).allowed_tools
         )
     editor = team.member("technical-editor").system_prompt
@@ -76,15 +76,14 @@ class PresentationClient(ScriptClient):
             results[call["function"]["name"]] = result["data"]
 
         if "CURRENT STEP: Produce Slide Deck and Speaker Notes (analysis)" in system:
-            if "write_presentation" not in results:
-                return "write_presentation", {
-                    "path": "review.pptx", "create": True, "edits": [
-                        {"action": "add_slide", "notes": "Explain the existing system."},
-                        {"action": "add_element", "slide": 1, "element": {
-                            "kind": "text", "x": 1, "y": 1, "width": 8, "height": 1,
-                            "text": "System overview",
-                        }},
-                    ],
+            if "create_presentation" not in results:
+                return "create_presentation", {"path": "review.pptx"}
+            if "add_slide" not in results:
+                return "add_slide", {"path": "review.pptx", "notes": "Explain the existing system."}
+            if "add_text" not in results:
+                return "add_text", {
+                    "path": "review.pptx", "slide": 1, "x": 1, "y": 1, "width": 8, "height": 1,
+                    "text": "System overview",
                 }
             if "read_presentation" not in results:
                 return "read_presentation", {"path": "review.pptx"}

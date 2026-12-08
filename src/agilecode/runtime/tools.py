@@ -27,6 +27,7 @@ from agilecode.core.types import (
     Event,
     Events,
     NeedsReview,
+    PRESENTATION_WRITE_TOOL_NAMES,
     Settings,
     StepContext,
     StepResult,
@@ -773,6 +774,12 @@ class ToolManager:
             if scope and scope.termination_errors:
                 raise NeedsReview("Interrupted work has not been confirmed stopped: " + "; ".join(scope.termination_errors))
             if not tool:
+                if name == "write_presentation":
+                    replacements = [item for item in PRESENTATION_WRITE_TOOL_NAMES if item in self.tools]
+                    if replacements:
+                        raise AccessDenied("write_presentation has been replaced by focused presentation tools. "
+                                           "No changes were made. Use one of the available tools: "
+                                           + ", ".join(replacements) + ". Follow that tool's required arguments.")
                 raise AccessDenied(f"Tool {name!r} is not exposed to this model.")
             args = tool.validate(raw)
             authorization = await tool.authorize(args, identity, self.settings, self.wait)

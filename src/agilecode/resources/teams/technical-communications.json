@@ -43,7 +43,20 @@
         "finish_step",
         "write_file",
         "edit_file",
-        "write_presentation",
+        "create_presentation",
+        "resize_presentation",
+        "set_presentation_theme",
+        "add_slide",
+        "edit_slide",
+        "move_slide",
+        "remove_slide",
+        "add_text",
+        "add_shape",
+        "add_image",
+        "add_line",
+        "add_table",
+        "add_chart",
+        "remove_element",
         "render_presentation",
         "run_command",
         "stop_job"
@@ -69,7 +82,20 @@
         "finish_step",
         "write_file",
         "edit_file",
-        "write_presentation",
+        "create_presentation",
+        "resize_presentation",
+        "set_presentation_theme",
+        "add_slide",
+        "edit_slide",
+        "move_slide",
+        "remove_slide",
+        "add_text",
+        "add_shape",
+        "add_image",
+        "add_line",
+        "add_table",
+        "add_chart",
+        "remove_element",
         "render_presentation",
         "run_command",
         "stop_job"
@@ -95,7 +121,20 @@
         "finish_step",
         "write_file",
         "edit_file",
-        "write_presentation",
+        "create_presentation",
+        "resize_presentation",
+        "set_presentation_theme",
+        "add_slide",
+        "edit_slide",
+        "move_slide",
+        "remove_slide",
+        "add_text",
+        "add_shape",
+        "add_image",
+        "add_line",
+        "add_table",
+        "add_chart",
+        "remove_element",
         "render_presentation",
         "run_command",
         "stop_job"
@@ -138,7 +177,7 @@
             "establish-presentation-objectives",
             "organize-presentation-content"
           ],
-          "prompt": "Create the diagrams, charts, and other visual material appropriate to the planned briefing. Represent the established system, design, and recorded evidence faithfully. Use write_presentation to create editable graphical elements in the assigned .pptx deck, or produce suitable visual assets for embedding when appropriate. Use the assigned presentation path and outline if creating the initial deck. Record the actual slide locations or asset paths and how they should be incorporated. If no additional visual material is appropriate, explain that in the step output. Do not create unrelated deliverables.",
+          "prompt": "Create the diagrams, charts, and other visual material appropriate to the planned briefing. Represent the established system, design, and recorded evidence faithfully. Use the presentation editing tools (such as add_shape, add_line, add_chart, and add_image) to create editable graphical elements in the assigned .pptx deck, or produce suitable visual assets for embedding when appropriate. Use the assigned presentation path and outline if creating the initial deck. Record the actual slide locations or asset paths and how they should be incorporated. If no additional visual material is appropriate, explain that in the step output. Do not create unrelated deliverables.",
           "correction_target": null
         },
         {
@@ -151,7 +190,7 @@
             "organize-presentation-content",
             "develop-presentation-visuals"
           ],
-          "prompt": "Produce the complete editable .pptx presentation at the assigned repository path using write_presentation. Inspect any existing deck with read_presentation before editing and incorporate the prepared visual material rather than discarding it. Compose readable graphical slides with appropriate layouts, headings, diagrams, tables or charts, and speaker notes that support the PM's live briefing. Use read_presentation and render_presentation to inspect the actual deck. Request rendered image input only if the configured model accepts images; otherwise inspect the slide structure, positions, formatting, and render results. Apply any supplied communication corrections. Do not substitute Markdown, an outline, or paginated prose for the presentation. Save the actual deck and report its path.",
+          "prompt": "Produce the complete editable .pptx presentation at the assigned repository path using create_presentation, add_slide, and the relevant element tools. Inspect any existing deck with read_presentation before editing and incorporate the prepared visual material rather than discarding it. Compose readable graphical slides with appropriate layouts, headings, diagrams, tables or charts, and speaker notes that support the PM's live briefing. Use read_presentation and render_presentation to inspect the actual deck. Request rendered image input only if the configured model accepts images; otherwise inspect the slide structure, positions, formatting, and render results. Apply any supplied communication corrections. Do not substitute Markdown, an outline, or paginated prose for the presentation. Save the actual deck and report its path.",
           "correction_target": null
         },
         {
@@ -166,7 +205,7 @@
             "produce-presentation"
           ],
           "correction_target": "produce-presentation",
-          "prompt": "Inspect the actual .pptx with read_presentation and render_presentation, including its speaker notes, layouts, figures, and requested coverage. Check fidelity to the cited engineering material and suitability for the audience. Use image input only with a vision-capable model; otherwise assess the available structured slide information and rendering result without claiming visual inspection that was not performed. Correct minor communication and layout defects with write_presentation; inspect the corrected deck. Return CHANGES_REQUIRED to Produce Slide Deck and Speaker Notes only for substantial communication rework. Return PASS with the completed presentation path and its communication outcome. Do not judge engineering readiness, conduct a technical design review, or make a checkpoint Go/No-Go decision."
+          "prompt": "Inspect the actual .pptx with read_presentation and render_presentation, including its speaker notes, layouts, figures, and requested coverage. Check fidelity to the cited engineering material and suitability for the audience. Use image input only with a vision-capable model; otherwise assess the available structured slide information and rendering result without claiming visual inspection that was not performed. Correct minor communication and layout defects with the relevant presentation editing tools; inspect the corrected deck. Return CHANGES_REQUIRED to Produce Slide Deck and Speaker Notes only for substantial communication rework. Return PASS with the completed presentation path and its communication outcome. Do not judge engineering readiness, conduct a technical design review, or make a checkpoint Go/No-Go decision."
         }
       ],
       "standard": false

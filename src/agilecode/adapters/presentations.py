@@ -164,7 +164,9 @@ def _require(value, label):
 def _slide(deck, number):
     number = _require(number, "slide")
     if number < 1 or number > len(deck.slides):
-        raise AgileCodeError(f"Slide {number} does not exist.")
+        count = len(deck.slides)
+        available = f"Valid slide numbers are 1 through {count}." if count else "The deck has no slides; use add_slide first."
+        raise AgileCodeError(f"Slide {number} does not exist. {available}")
     return deck.slides[number - 1]
 
 
@@ -173,7 +175,8 @@ def _shape(slide, shape_id):
     for shape in slide.shapes:
         if shape.shape_id == shape_id:
             return shape
-    raise AgileCodeError(f"Element {shape_id} does not exist on this slide.")
+    available = ", ".join(str(shape.shape_id) for shape in slide.shapes) or "none"
+    raise AgileCodeError(f"Element {shape_id} does not exist on this slide. Available element IDs: {available}. Use read_presentation to inspect the slide.")
 
 
 def _paint(fill, color):
@@ -233,7 +236,7 @@ def _add_element(workspace, slide, spec):
         elif kind == "image":
             image = workspace.resolve(_require(spec["image_path"], "image_path"))
             if not image.is_file():
-                raise AgileCodeError("Image file does not exist.")
+                raise AgileCodeError(f"Image file {spec['image_path']!r} does not exist; provide an existing image path.")
             shape = shapes.add_picture(str(image), x, y, w, h)
         elif kind == "table":
             rows = _require(spec["rows"], "rows")
@@ -331,10 +334,11 @@ def _apply(workspace, deck, edit):
         layout = next((item for master in deck.slide_masters for item in master.slide_layouts
                        if item.name.casefold() == edit["layout"].casefold()), None)
         if layout is None:
-            raise AgileCodeError("Unknown slide layout. Inspect available layouts with read_presentation.")
+            layouts = ", ".join(dict.fromkeys(item.name for master in deck.slide_masters for item in master.slide_layouts))
+            raise AgileCodeError(f"Unknown layout {edit['layout']!r}. Available layouts: {layouts}.")
         position = edit["slide"] or len(deck.slides) + 1
         if position > len(deck.slides) + 1:
-            raise AgileCodeError("Slide insertion position is outside the deck.")
+            raise AgileCodeError(f"Cannot insert slide at {position}; valid insertion positions are 1 through {len(deck.slides) + 1}. Omit slide to append.")
         slide = deck.slides.add_slide(layout)
         ids = deck.slides._sldIdLst
         node = ids[-1]
@@ -355,7 +359,7 @@ def _apply(workspace, deck, edit):
     if action == "move_slide":
         destination = _require(edit["to_index"], "to_index")
         if destination > len(deck.slides):
-            raise AgileCodeError("Slide destination is outside the deck.")
+            raise AgileCodeError(f"Cannot move slide to {destination}; valid destination positions are 1 through {len(deck.slides)}.")
         ids = deck.slides._sldIdLst
         node = ids[position - 1]
         ids.remove(node)
@@ -388,8 +392,14 @@ def write_presentation(workspace, *, path, create=False, template_path=None, edi
     expected_hash = None
     if create:
         if target.exists():
-            raise Conflict("Create-only presentation write refused: file already exists.")
-        deck = load_deck(_target(workspace, template_path).read_bytes()) if template_path else Presentation()
+            raise Conflict(f"Presentation {path!r} already exists. Use add_slide or another editing tool instead of creating it again.")
+        if template_path:
+            template = _target(workspace, template_path)
+            if not template.is_file():
+                raise AgileCodeError(f"Template {template_path!r} does not exist; use an existing .pptx or omit template_path.")
+            deck = load_deck(template.read_bytes())
+        else:
+            deck = Presentation()
         if not template_path:
             deck.slide_width = Inches(13.333333)
             deck.slide_height = Inches(7.5)
@@ -397,7 +407,7 @@ def write_presentation(workspace, *, path, create=False, template_path=None, edi
         if template_path is not None:
             raise AgileCodeError("template_path is only for creating a presentation.")
         if not target.is_file():
-            raise AgileCodeError("Presentation does not exist; use create=true to create it.")
+            raise AgileCodeError(f"Presentation {path!r} does not exist. Use create_presentation first or correct the path.")
         data = target.read_bytes()
         expected_hash = digest(data)
         deck = load_deck(data)
@@ -408,7 +418,12 @@ def write_presentation(workspace, *, path, create=False, template_path=None, edi
     buffer = BytesIO()
     deck.save(buffer)
     cancellation_checkpoint()
-    result = workspace._save(target, buffer.getvalue(), expected_hash, create=create)
+    try:
+        result = workspace._save(target, buffer.getvalue(), expected_hash, create=create)
+    except Conflict as exc:
+        if create:
+            raise Conflict(f"Presentation {path!r} was created by another writer. No new deck was saved; inspect the existing file.") from exc
+        raise Conflict(f"Presentation {path!r} changed or was removed while this edit was being prepared. No edit was saved; inspect the current file before retrying.") from exc
     return {**result, "slide_count": len(deck.slides), "edits": results}
 
 

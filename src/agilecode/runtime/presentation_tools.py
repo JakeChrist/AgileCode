@@ -2,35 +2,61 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 
+from pydantic import ValidationError
+
+from agilecode.adapters.presentation_commands import PRESENTATION_COMMANDS, command_validation_message
 from agilecode.adapters.presentations import (
-    ReadPresentationArgs, RenderPresentationArgs, WritePresentationArgs,
+    ReadPresentationArgs, RenderPresentationArgs,
     inspect_presentation, read_presentation, render_pdf, render_slide,
 )
 from agilecode.adapters.store import decode
 from agilecode.adapters.workspace import digest
 from agilecode.application.cancellation import owned_to_thread
 from agilecode.application.services.artifacts import ArtifactService
-from agilecode.core.types import AgileCodeError
+from agilecode.core.types import AgileCodeError, NeedsReview
 from agilecode.runtime.tools import Tool, WorkspaceWriteTool
 
 
-class WritePresentationTool(WorkspaceWriteTool):
-    name = "write_presentation"
-    description = (
-        "Create or edit a real editable .pptx in this ticket worktree. "
-        "Use create=true for a new deck; otherwise edits apply to the current deck. "
-        "Apply ordered edits: resize in inches, set Office theme, "
-        "add/edit/remove/reorder slides, add/replace/remove elements by shape_id. "
-        "Elements include positioned text, native shapes, images, lines/arrows, tables and charts. "
-        "Slide numbers are one-based; notes and background are editable. "
-        "Inspect with read_presentation and verify the rendered appearance with render_presentation."
-    )
-    arguments = WritePresentationArgs
+class PresentationWriteTool(WorkspaceWriteTool):
+    def __init__(self, name, workspace, write_lock, store=None):
+        super().__init__(workspace, write_lock, store)
+        self.name = name
+        self.arguments, self.description = PRESENTATION_COMMANDS[name]
+
+    def validate(self, raw):
+        try:
+            return super().validate(raw)
+        except (json.JSONDecodeError, ValidationError, AgileCodeError) as exc:
+            raise AgileCodeError(command_validation_message(self.name, self.arguments, exc)) from exc
+
+    def _effective_settings(self, settings):
+        # Preserve the user's policy for the former tool unless an individual
+        # replacement tool has an explicit policy of its own.
+        legacy = settings.tool_rules.get("write_presentation")
+        if legacy is not None and self.name not in settings.tool_rules:
+            return settings.model_copy(update={"tool_rules": {**settings.tool_rules, self.name: legacy}})
+        return settings
+
+    def decision(self, settings, args):
+        return super().decision(self._effective_settings(settings), args)
+
+    def binding(self, settings, args):
+        return super().binding(self._effective_settings(settings), args)
 
     async def execute(self, args, execution_id):
-        return await self.operations.execute(self.name, args, execution_id)
+        try:
+            return await self.operations.execute(self.name, args, execution_id)
+        except NeedsReview:
+            raise
+        except AgileCodeError as exc:
+            raise type(exc)(f"{self.name} on {args['path']!r}: {exc}") from exc
+
+
+def presentation_write_tools(workspace, write_lock, store=None):
+    return [PresentationWriteTool(name, workspace, write_lock, store) for name in PRESENTATION_COMMANDS]
 
 
 class ReadPresentationTool(Tool):
