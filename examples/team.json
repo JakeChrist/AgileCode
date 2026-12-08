@@ -20,9 +20,7 @@
         "finish_step",
         "mcp_read_resource"
       ],
-      "skills": [
-        "codebase-investigation"
-      ],
+      "skills": [],
       "model_override": null
     },
     {
@@ -42,9 +40,7 @@
         "finish_step",
         "mcp_read_resource"
       ],
-      "skills": [
-        "codebase-investigation"
-      ],
+      "skills": [],
       "model_override": null
     },
     {
@@ -64,9 +60,7 @@
         "finish_step",
         "mcp_read_resource"
       ],
-      "skills": [
-        "codebase-investigation"
-      ],
+      "skills": [],
       "model_override": null
     },
     {

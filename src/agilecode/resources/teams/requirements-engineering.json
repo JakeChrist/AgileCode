@@ -28,9 +28,7 @@
         "move_path",
         "delete_path"
       ],
-      "skills": [
-        "codebase-investigation"
-      ],
+      "skills": [],
       "model_override": null
     },
     {
@@ -58,9 +56,7 @@
         "move_path",
         "delete_path"
       ],
-      "skills": [
-        "codebase-investigation"
-      ],
+      "skills": [],
       "model_override": null
     },
     {
