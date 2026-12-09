@@ -5,7 +5,7 @@ from agilecode.runtime import tools as toolset
 from agilecode.runtime.tools import Tool, ToolManager, ListFilesTool, ReadFileTool, CodeSearchTool, LoadSkillTool, CreateTicketTool
 from agilecode.runtime.presentation_tools import presentation_write_tools, ReadPresentationTool, RenderPresentationTool
 from agilecode.runtime.pm_tools import PM_SESSION_ID
-from agilecode.runtime.pm_tools import EmptyArgs, TicketArgs, StepAttemptArgs, StepConversationArgs, TicketFileArgs, TicketFileListArgs, TicketNoteArgs, CancelTicketArgs, ArchiveTicketArgs, StartTicketArgs, ListTicketsArgs, EpicArgs, CreateEpicArgs, UpdateEpicArgs, CreateTicketArgs, EditTicketArgs, MoveTicketArgs, DependencyArgs, AnswerTicketArgs, PMStateArgs, BeginCheckpointReviewArgs, GitArgs, CallbackTool, ProjectGitCommandTool
+from agilecode.runtime.pm_tools import EmptyArgs, TicketArgs, StepAttemptArgs, StepConversationArgs, TicketFileArgs, TicketFileListArgs, TicketNoteArgs, TicketFeedbackArgs, CancelTicketArgs, ArchiveTicketArgs, StartTicketArgs, ListTicketsArgs, EpicArgs, CreateEpicArgs, UpdateEpicArgs, CreateTicketArgs, EditTicketArgs, MoveTicketArgs, DependencyArgs, AnswerTicketArgs, PMStateArgs, BeginCheckpointReviewArgs, GitArgs, CallbackTool, ProjectGitCommandTool
 
 
 def pm_tool_settings(pm):
@@ -40,6 +40,7 @@ def project_manager_tools(pm):
         CallbackTool("get_step_conversation", "Read paginated messages, tool calls, tool results, and available in-flight text from a ticket step. Defaults to the latest attempt; specify an attempt ID for history.", StepConversationArgs, pm._get_step_conversation),
         CallbackTool("list_ticket_files", "List files in a ticket's active worktree without changing them.", TicketFileListArgs, pm._list_ticket_files),
         CallbackTool("read_ticket_file", "Read a file in a ticket's active worktree without changing it. Supports line-range reads.", TicketFileArgs, pm._read_ticket_file),
+        CallbackTool("submit_ticket_feedback", "Send feedback or a correction directly to a ticket's current step conversation. Use for actionable guidance or to correct a misunderstanding; does not edit the ticket description or start a new run. Feedback is identified as coming from the Project Manager. By default it is queued; set interrupt=true if an immediate correction is necessary. Returns the delivery acknowledgement or an error if no active execution/step exists.", TicketFeedbackArgs, pm._submit_ticket_feedback),
         CallbackTool("add_ticket_note", "Append a permanent note to a ticket to document a decision, reason, or important context.", TicketNoteArgs, pm._add_ticket_note),
         CallbackTool("create_epic", "Organize one bounded engineering outcome with its own completion criteria. Adjust epic boundaries as evidence develops; avoid catch-all epics and speculative full-project work breakdowns. Epics do not execute.", CreateEpicArgs, pm._create_epic),
         CallbackTool("get_epic", "Inspect an epic's purpose, completion criteria and associated ticket progress.", EpicArgs, pm._get_epic),

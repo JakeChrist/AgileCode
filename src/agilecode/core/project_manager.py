@@ -917,6 +917,15 @@ class ProjectManager:
             ticket["id"], expected_revision=ticket["revision"], **changes
         )
 
+    async def _submit_ticket_feedback(self, args, execution_id):
+        text = args["text"].strip()
+        if not text:
+            raise AgileCodeError("Enter feedback before sending it.")
+        return await self.app.submit_feedback(
+            args["ticket"], "PROJECT MANAGER FEEDBACK:\n" + text,
+            interrupt=args["interrupt"], input_id=execution_id,
+        )
+
     async def _add_ticket_note(self, args, execution_id):
         ticket = await self.app.find_ticket(args["ticket"])
         return await self.app.add_ticket_note(

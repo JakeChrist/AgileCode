@@ -42,6 +42,11 @@ class TicketNoteArgs(TicketArgs):
     text: str = Field(min_length=1, max_length=20000)
 
 
+class TicketFeedbackArgs(TicketArgs):
+    text: str = Field(min_length=1, description="Feedback for the active ticket step agent.")
+    interrupt: bool = Field(default=False, description="Interrupt the current generation to deliver urgent feedback; otherwise use the existing queued feedback behavior.")
+
+
 class CancelTicketArgs(TicketArgs):
     reason: str = Field(
         min_length=1, max_length=20000,

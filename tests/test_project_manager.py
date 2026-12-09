@@ -74,6 +74,68 @@ async def test_pm_ticket_creation_requires_explicit_team_and_process(repository,
         await app.close()
 
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_pm_can_send_feedback_to_active_ticket_step(repository, tmp_path, interrupt):
+    from test_git_recovery import setup_run
+
+    class BlockingTicketClient(ProjectManagerClient):
+        def __init__(self):
+            super().__init__()
+            self.ticket_started = asyncio.Event()
+
+        async def stream(self, profile, messages, tools, on_delta=None):
+            if "persistent Project Manager" in messages[0].get("content", ""):
+                return await super().stream(profile, messages, tools, on_delta)
+            self.ticket_started.set()
+            await asyncio.Event().wait()
+
+    client = BlockingTicketClient()
+    app, ticket, run = await setup_run(repository, tmp_path / "global", client)
+    try:
+        await asyncio.wait_for(client.ticket_started.wait(), 5)
+        tool = app.project_manager._tool_manager().tools["submit_ticket_feedback"]
+        assert set(tool.schema()["function"]["parameters"]["required"]) == {"ticket", "text"}
+
+        inactive = await app.create_ticket("Not started", "No active step.")
+        with pytest.raises(AgileCodeError, match="no active ticket execution"):
+            await tool.execute(tool.validate(json.dumps({
+                "ticket": inactive["key"], "text": "Clarify the requirements.",
+            })), "inactive-feedback")
+
+        with pytest.raises(AgileCodeError, match="Enter feedback"):
+            await tool.execute(tool.validate(json.dumps({
+                "ticket": ticket["key"], "text": "   ",
+            })), "empty-feedback")
+
+        attempt = await app.store.one(
+            "SELECT * FROM attempts WHERE run_id=? ORDER BY created DESC,number DESC LIMIT 1",
+            (run["id"],),
+        )
+        payload = {"ticket": ticket["key"], "text": "Keep the existing interface unchanged."}
+        if interrupt:
+            payload["interrupt"] = True
+        args = tool.validate(json.dumps(payload))
+        assert args["interrupt"] is interrupt
+
+        result = await tool.execute(args, "pm-feedback-call")
+        assert result["queued"]
+        assert result["interrupted"] is interrupt
+        assert result["session_id"] == attempt["session_id"]
+        expected = "USER FEEDBACK: PROJECT MANAGER FEEDBACK:\nKeep the existing interface unchanged."
+        assert result["input"]["text"] == expected
+
+        # An accepted call is idempotent even when the step is interrupted.
+        retry = await tool.execute(args, "pm-feedback-call")
+        assert retry["receipt_id"] == result["receipt_id"]
+        messages = await app.store.messages(attempt["session_id"], include_partial=True)
+        assert sum(row["body"].get("content") == expected for row in messages) == 1
+        assert (await app.selected_run(ticket["id"]))["id"] == run["id"]
+    finally:
+        await app.close()
+
+
 @pytest.mark.asyncio
 async def test_pm_archive_tool_can_restore_tickets_under_existing_permission(repository, tmp_path):
     app = Application(repository, tmp_path / "global", client=ProjectManagerClient())
