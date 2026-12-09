@@ -407,6 +407,10 @@ class Application:
     async def integration_diff(self, *args, **kwargs):
         return await self.source_queries.integration_diff(*args, **kwargs)
 
+    def generation_rate(self) -> dict:
+        measurement = getattr(self.client, "generation_rate", None)
+        return measurement() if callable(measurement) else {"tokens_per_second": None, "estimated": False}
+
     async def models(self, provider_id=None, *, profile=None):
         from agilecode.adapters.model import OpenAICompatibleClient
         temporary = self.client is None

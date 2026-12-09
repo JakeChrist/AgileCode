@@ -271,3 +271,54 @@ async def test_provider_error_traceback_cannot_echo_configured_credential(monkey
             pytest.fail("Expected a model protocol error")
     finally:
         await client.close()
+
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_live_generation_rate_is_cleared_on_completion_or_cancellation(monkeypatch, cancel):
+    clock = [100.0]
+    monkeypatch.setattr("agilecode.adapters.generation_rate.monotonic", lambda: clock[0])
+    received = asyncio.Event()
+    snapshots = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for content in ("abc", "abcdef"):
+                chunk = {"choices": [{"delta": {"content": content}}]}
+                yield ("data: " + json.dumps(chunk) + "\n\n").encode()
+            if cancel:
+                await asyncio.Event().wait()
+            else:
+                chunk = {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+                yield ("data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n").encode()
+
+    client = OpenAICompatibleClient(httpx.MockTransport(
+        lambda request: httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=Stream())
+    ))
+    profile = ModelProfile(base_url="http://fixture/v1", model="selected")
+
+    def on_delta(kind, value):
+        snapshots.append(client.generation_rate())
+        clock[0] += 1
+        if len(snapshots) == 2:
+            received.set()
+
+    task = asyncio.create_task(client.stream(profile, [], [], on_delta))
+    try:
+        await asyncio.wait_for(received.wait(), 2)
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            await task
+        assert snapshots == [
+            {"tokens_per_second": None, "estimated": False},
+            {"tokens_per_second": 2, "estimated": True},
+        ]
+        assert client.generation_rate() == {"tokens_per_second": None, "estimated": False}
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await client.close()

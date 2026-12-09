@@ -12,6 +12,7 @@ from urllib.parse import quote
 import httpx
 from openai import AsyncOpenAI, APIConnectionError, APIError, APIStatusError, Omit
 from agilecode.core.types import AgileCodeError, ModelProfile
+from agilecode.adapters.generation_rate import GenerationRate, combined_generation_rate
 
 
 class ModelError(AgileCodeError):
@@ -160,6 +161,7 @@ class OpenAICompatibleClient:
         self.operational_settings = None
         self._context_windows: dict[tuple[str, str, str | None], int] = {}
         self._context_window_tasks: dict[tuple[str, str, str | None], asyncio.Task[int]] = {}
+        self._generation_rates: set[GenerationRate] = set()
 
     @staticmethod
     def headers(profile: ModelProfile) -> dict[str, str]:
@@ -383,6 +385,9 @@ class OpenAICompatibleClient:
         await self.context_window(resolved)
         return resolved
 
+    def generation_rate(self) -> dict:
+        return combined_generation_rate(self._generation_rates)
+
     async def stream(self, profile: ModelProfile, messages: list[dict], tools: list[dict], on_delta: Callable[[str, Any], None] | None = None) -> Turn:
         # Remove locally recorded reasoning unless this particular endpoint needs it
         # round-tripped. This is a user-selected protocol option, not an inferred model flag.
@@ -398,6 +403,8 @@ class OpenAICompatibleClient:
         timeout = httpx.Timeout(profile.timeout_seconds, read=None)
         assembler = StreamAssembler()
         received = False
+        meter = GenerationRate()
+        self._generation_rates.add(meter)
         try:
             async with sdk.chat.completions.with_streaming_response.create(
                 model=profile.model,
@@ -419,7 +426,13 @@ class OpenAICompatibleClient:
                     stream = await response.parse()
                     async for chunk in stream:
                         received = True
-                        for kind, value in assembler.feed(chunk.model_dump(exclude_unset=True)):
+                        data = chunk.model_dump(exclude_unset=True)
+                        events = assembler.feed(data)
+                        if assembler.finish_reason is not None:
+                            self._generation_rates.discard(meter)
+                        else:
+                            meter.observe(data, events)
+                        for kind, value in events:
                             if on_delta:
                                 on_delta(kind, value)
                 return assembler.finish()
@@ -466,6 +479,8 @@ class OpenAICompatibleClient:
             raise ModelError(
                 f"Invalid compatible response: {self._redacted_error(profile, str(exc))}"
             ) from None
+        finally:
+            self._generation_rates.discard(meter)
 
     async def close(self):
         tasks = list(self._context_window_tasks.values())

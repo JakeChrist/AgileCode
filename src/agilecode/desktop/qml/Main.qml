@@ -31,6 +31,8 @@ ApplicationWindow {
     property bool settingsReloadRequested: false
     property string settingsReloadRequestId: ""
     property var providerPool: ({format_version: 1, default_provider_id: null, providers: []})
+    property var generationRate: ({tokens_per_second: null, estimated: false})
+    property string generationRateRequestId: ""
     property var detail: ({})
     property bool ticketNoteBusy: false
     property var epicDetail: ({})
@@ -747,6 +749,15 @@ ApplicationWindow {
     Timer { id: conversationRefresh; interval: 80; onTriggered: root.loadConversation() }
     Timer { id: pmConversationRefresh; interval: 80; onTriggered: root.loadPMConversation() }
     Timer { id: refreshTimer; interval: 300; onTriggered: root.refresh() }
+    Timer {
+        interval: 1000; running: root.engineReady; repeat: true
+        onTriggered: {
+            if (!root.generationRateRequestId)
+                root.generationRateRequestId = root.request("generation_rate");
+            else
+                root.generationRate = ({tokens_per_second: null, estimated: false});
+        }
+    }
     Timer { interval: 3000; running: root.engineReady; repeat: true; onTriggered: { if (root.selectedTicket && inspector.opened) root.request("detail", {ticket: root.selectedTicket}); } }
 
     Connections {
@@ -826,6 +837,13 @@ ApplicationWindow {
         }
         function onResponse(identity, action, json) {
             var envelope = JSON.parse(json);
+            if (action === "generation_rate") {
+                if (identity === root.generationRateRequestId) {
+                    root.generationRateRequestId = "";
+                    root.generationRate = envelope.ok ? envelope.data : ({tokens_per_second: null, estimated: false});
+                }
+                return;
+            }
             root.settleConversationSubmission(identity, envelope);
             if (action === "step_diff") {
                 var pending = root.stepDiffRequests[identity];
@@ -1167,11 +1185,17 @@ ApplicationWindow {
                 }
                 Item { Layout.fillHeight: true }
                 Rectangle {
-                    Layout.fillWidth: true; height: 113; radius: 8; color: root.dark ? "#20342f" : "#e2f2e9"
+                    Layout.fillWidth: true; height: 113 + (generationRateLabel.visible ? generationRateLabel.implicitHeight + 7 : 0); radius: 8; color: root.dark ? "#20342f" : "#e2f2e9"
                     Column {
                         anchors.fill: parent; anchors.margins: 12; spacing: 7
                         Text { text: "DEFAULT PROVIDER"; font.pixelSize: 10; font.letterSpacing: 1; color: root.dark ? "#9bddc3" : "#24694e" }
                         Text { width: parent.width; text: root.defaultProviderEntry() ? (root.defaultProviderEntry().name + (root.defaultProviderEntry().profile.model ? " · " + root.defaultProviderEntry().profile.model : "")) : "Not configured"; wrapMode: Text.WordWrap; maximumLineCount: 2; font.pixelSize: 12; color: root.ink }
+                        Text {
+                            id: generationRateLabel; objectName: "generationRateLabel"
+                            visible: typeof root.generationRate.tokens_per_second === "number"
+                            text: visible ? "Total: " + (root.generationRate.estimated ? "~" : "") + root.generationRate.tokens_per_second.toFixed(1) + " tok/s" : ""
+                            font.pixelSize: 12; color: root.dark ? "#9bddc3" : "#24694e"
+                        }
                         Text { text: "Independent ticket worktrees"; font.pixelSize: 10; color: root.muted }
                     }
                 }

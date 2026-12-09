@@ -121,6 +121,7 @@ class Bridge(QObject):
                     "project_manager":await app.project_manager.snapshot(),
                     "native_tools":[{"name":name,"label":name} for name in NATIVE_TOOL_NAMES],
                     **(await app.conversation_activity())}
+        if action=="generation_rate":return app.generation_rate()
         if action=="tool_catalog":
             return await app.tool_catalog()
         if action=="board":return await app.board(d.get("query",""),include_archived=d.get("archived",False))
