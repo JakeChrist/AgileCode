@@ -165,9 +165,10 @@ class PMStateArgs(DataModel):
     plan: list[str] | None = Field(
         default=None,
         description=(
-            "Provisional near-term direction and the next few engineering activities "
-            "supported by current evidence. Revise as work produces new findings; "
-            "not an exhaustive roadmap or a fixed implementation contract."
+            "The evolving strategic plan for the entire project: objectives, intended "
+            "capabilities, required engineering activities, major deliverables, milestones, "
+            "risks, dependencies, and completion criteria. Translate planned activities "
+            "into tactical tickets and revise the strategic plan using their results."
         ),
     )
     current_activity: str | None = Field(default=None)

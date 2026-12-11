@@ -947,7 +947,7 @@ async def test_pm_ticket_sizing_is_in_default_prompt_and_creation_guidance(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile_id", [None, "lead-systems-engineer"])
-async def test_builtin_pm_prompt_guides_requirements_first_with_existing_profiles(
+async def test_builtin_pm_prompt_guides_strategic_and_tactical_planning_with_existing_profiles(
     repository, tmp_path, profile_id
 ):
     app = Application(repository, tmp_path / "global", client=ProjectManagerClient())
@@ -968,25 +968,25 @@ async def test_builtin_pm_prompt_guides_requirements_first_with_existing_profile
         prompt = app.project_manager._system_prompt()
         builtin = prompt.split("\n\n", 1)[0]
         for instruction in (
-            "When beginning a new project or feature, first establish what the system should accomplish.",
-            "Examine the user's request and any existing requirements.",
-            "If intended behavior, scope, constraints, or acceptance criteria are missing or unclear, "
-            "normally make requirements definition the first delegated task.",
+            "STRATEGIC PLANNING concerns the entire project:",
+            "establish the strategic plan before delegating work.",
+            "TACTICAL PLANNING translates the strategic plan into executable tickets.",
+            "Ticket size limits apply to individual assignments, not the scope or time horizon of the strategic plan.",
+            "A clear project proposal does not by itself establish system requirements or architecture.",
             "Requirements Engineering team (team_ref='builtin:requirements-engineering')",
             "Define Requirements process (process_id='requirements-definition')",
-            "Do not assume requirements are settled merely because the implementation seems obvious.",
-            "Reuse adequate existing requirements and address only the gaps.",
-            "Create a bounded requirements ticket stating its purpose, known constraints, questions "
-            "to resolve, a committed requirements document deliverable, and completion criteria.",
-            "Have the team develop the requirements and flag unresolved decisions.",
-            "Read their deliverable before deciding what next work is justified; "
-            "do not populate a full speculative implementation backlog.",
-            "There is no mandatory engineering-phase sequence or readiness gate",
-            "a well-understood change may proceed directly to implementation, "
-            "and several activities may proceed in parallel.",
+            "Systems Architecture team (team_ref='builtin:systems-architecture')",
+            "Develop System Architecture (process_id='architecture-development')",
+            "Ticket-local requirements and architecture are not substitutes for project-level requirements engineering and system architecture.",
+            "Maintain the complete strategic plan rather than replacing it with a list of immediate tasks.",
             "RESTRICTED MODE: Respond to user instructions only.",
         ):
             assert instruction in builtin
+        assert "provisional, near-term" not in builtin
+        assert "mandatory engineering-phase" not in builtin
+        from agilecode.runtime.pm_tools import PMStateArgs
+
+        assert "strategic plan for the entire project" in PMStateArgs.model_fields["plan"].description
         assert "Prioritize the current project objective." in prompt
         if profile_id:
             assert "Keep this existing custom role guidance." in prompt
@@ -1066,6 +1066,9 @@ async def test_bundled_lead_systems_engineer_profile(repository, tmp_path):
     try:
         profile = app.project_manager.profiles.get("lead-systems-engineer")
         assert profile.name == "Lead Systems Engineer"
+        assert "Strategic planning — overall project" in profile.instructions
+        assert "Tactical planning — tickets" in profile.instructions
+        assert "provisional near-term" not in profile.instructions
         assert profile.skills == [
             "systems-engineering-lifecycle",
             "technical-planning-delegation",
@@ -1086,6 +1089,10 @@ async def test_bundled_lead_systems_engineer_profile(repository, tmp_path):
         assert "Lead Systems Engineer" in prompt
         assert "Requirements Engineering team" in prompt
         assert all(name in prompt for name in profile.skills)
+        for name in ("systems-engineering-lifecycle", "technical-planning-delegation", "system-level-assessment"):
+            skill = app.skills.load(name, profile.skills)
+            assert "strategic plan" in skill["instructions"].lower()
+            assert "near-term" not in skill["instructions"].lower()
 
         # Restarting should not replace an existing customized bundled profile.
         data = profile.model_dump(mode="json")

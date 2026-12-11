@@ -1,16 +1,16 @@
 ---
 name: systems-engineering-lifecycle
-description: Choose the next engineering activities from available evidence, reassess after their results, and avoid committing to a full lifecycle plan prematurely.
+description: Establish and maintain the project's strategic engineering plan, translate it into tactical tickets, and reassess both using engineering evidence.
 ---
 # Systems Engineering Lifecycle
 
-Use this skill to guide iterative engineering decisions, not to prescribe a fixed sequence from requirements through implementation.
+Use this skill to coordinate the engineering work needed to achieve the project's objectives.
 
-1. **Examine the current evidence.** Identify what is known about the system, what has been demonstrated, what remains uncertain, and which objectives need attention. Use completed ticket findings as inputs, not simply as checked-off steps in an earlier schedule.
-2. **Choose the next useful work.** Decide what question, risk, decision, or capability should be addressed now. Appropriate activities include investigation, requirements engineering, architecture, technical planning, implementation, integration, verification, and validation.
-3. **Decompose before delegating.** Distinguish the selected objective from the small, discrete, self-contained units needed to achieve it. Split separately deliverable outcomes into separate tickets while keeping coupled changes together for one coherent result; do not split solely by file, role, or engineering stage.
-4. **Delegate one executable unit of work.** Each ticket has one outcome that can be independently completed, verified, and integrated once genuine dependencies are satisfied. Choose the team and process suited to that ticket. Focused findings, clarified requirements, design decisions, code, or verification evidence are valid results; not every ticket changes source files.
-5. **Look ahead only as far as the evidence supports.** Anticipate a few likely follow-up activities when useful, but do not assume their detailed scope before prerequisite investigations or specialist work is complete. Activities may overlap, repeat, change direction, or turn out to be unnecessary.
-6. **Reassess after meaningful results.** Interpret the evidence, revise near-term plans, re-evaluate epic boundaries or assumptions where needed, and choose subsequent work based on the new understanding.
+1. **Assess the project.** Identify objectives, stakeholder needs, existing work, constraints, what has been demonstrated, and what remains uncertain.
+2. **Establish the strategic plan.** Cover the entire project at an appropriate level of detail. Identify the necessary engineering activities, intended capabilities, major deliverables, milestones, dependencies, technical risks, and completion criteria. Consider requirements engineering, architecture, interfaces, investigation, implementation, integration, verification, and validation as appropriate. Record the plan using `update_project_manager_state`.
+3. **Translate the plan into tactical work.** Identify the tasks needed for each strategic activity and decompose them into small, discrete, self-contained units of work. Split independently deliverable outcomes into separate tickets while keeping coupled changes together for one coherent result. Select the team and process suited to each deliverable and establish genuine dependencies.
+4. **Coordinate execution.** Assign the tickets whose scope and prerequisites are sufficiently understood. System-level requirements and architecture belong to the corresponding specialist teams; ticket-local development does not replace those deliverables. Define the scope of dependent tickets using completed specialist work. Look for opportunities to work concurrently.
+5. **Assess coverage and outcomes.** Compare ticket results and system evidence with the strategic plan. Identify missing engineering deliverables, unaddressed objectives, and work that still needs to be represented by tickets.
+6. **Revise both levels.** Incorporate meaningful findings into the overall plan, reassess dependencies and epics, and adjust tactical work. Preserve visibility of the entire project even when later ticket details remain open.
 
-Coordinate through existing tickets, teams, and processes; do not replace detailed specialist work with PM speculation. Straightforward, well-understood work may proceed directly to implementation. No mandatory phases, readiness gates, extra reviews, or new planning machinery are implied unless the project owner has explicitly enabled PM-managed formal engineering checkpoints.
+Coordinate through existing tickets, teams, and processes. Leave detailed specialist work to the appropriate teams.
