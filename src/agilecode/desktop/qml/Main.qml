@@ -348,12 +348,15 @@ ApplicationWindow {
     onPmTranscriptChanged: reconcileConversationInputs()
     onTranscriptChanged: reconcileConversationInputs()
     onDiscussionTranscriptChanged: reconcileConversationInputs()
-    function saveSettingsDraft(updated, scope, snapshots) {
+    function saveSettingsDraft(updated, scope, snapshots, defaultFields) {
         if (!snapshots || !snapshots[scope]) {
             statusMessage = "Settings have not loaded. Reload the settings before saving.";
             return;
         }
-        request("settings", {settings: updated, scope: scope, expected: copyValue(snapshots[scope])});
+        var payload = {settings: updated, scope: scope, expected: copyValue(snapshots[scope])};
+        if (scope === "global")
+            payload.default_fields = defaultFields || Object.keys(updated);
+        request("settings", payload);
     }
     function resetSettings() {
         if (!settingsEditorSnapshots.project) {
@@ -547,7 +550,7 @@ ApplicationWindow {
         if (changed) pmTranscript = incoming;
     }
     function saveBasicSettings() {
-        var updated = copyValue(settingsEditorValues);
+        var updated = {};
         updated.shell_command_timeout_seconds = shellTimeoutField.text.trim().length > 0 ? Number(shellTimeoutField.text) : null;
         updated.max_corrections = correctionLimitField.text.trim().length ? Number(correctionLimitField.text) : null;
         updated.git_operation_timeout_seconds = gitTimeoutField.text.trim() ? Number(gitTimeoutField.text) : null;
@@ -572,18 +575,22 @@ ApplicationWindow {
             updated.default_team = available[defaultTeam.currentIndex].ref;
             updated.default_process = available[defaultTeam.currentIndex].team.processes[defaultProcess.currentIndex].id;
         }
-        saveSettingsDraft(updated, settingsScope.currentIndex === 0 ? "project" : "global", settingsEditorSnapshots);
+        saveSettingsDraft(Object.assign(copyValue(settingsEditorValues), updated),
+                          settingsScope.currentIndex === 0 ? "project" : "global",
+                          settingsEditorSnapshots, Object.keys(updated));
     }
     function saveToolSettings() {
         try {
-            var updated = copyValue(settingsEditorValues);
+            var updated = {};
             updated.command_rules = JSON.parse(JSON.stringify(commandRules.rules));
             updated.tool_rules = JSON.parse(toolRulesText.text || "{}");
             updated.mcp_servers = JSON.parse(mcpServersText.text || "[]");
             if (Array.isArray(updated.tool_rules) || updated.tool_rules === null ||
                     !Array.isArray(updated.mcp_servers))
                 throw new Error("Tool rules must be an object and MCP servers must be an array.");
-            saveSettingsDraft(updated, toolsScope.currentIndex === 0 ? "project" : "global", settingsEditorSnapshots);
+            saveSettingsDraft(Object.assign(copyValue(settingsEditorValues), updated),
+                              toolsScope.currentIndex === 0 ? "project" : "global",
+                              settingsEditorSnapshots, Object.keys(updated));
         } catch (error) {
             root.statusMessage = "Invalid tool configuration: " + error;
         }
@@ -701,8 +708,8 @@ ApplicationWindow {
         pmFormalCheckpoints.checked = !!pmSettings.formal_checkpoints_enabled;
         pmSelectedCheckpoints = (pmSettings.formal_checkpoints || checkpointOptions.map(function(x) { return x.id; })).slice();
     }
-    function savePMSettings() {
-        request("pm_settings", {settings: {
+    function pmSettingsDraft() {
+        return {
             mode: pmMode.currentIndex === 0 ? "fully_automated" : "restricted",
             provider_id: providerChoiceId(pmProvider.currentIndex),
             profile_id: pmProfileChoiceId(pmProfile.currentIndex),
@@ -716,7 +723,16 @@ ApplicationWindow {
             allow_delete: pmDelete.checked,
             formal_checkpoints_enabled: pmFormalCheckpoints.checked,
             formal_checkpoints: pmSelectedCheckpoints
-        }});
+        };
+    }
+    function savePMSettings() {
+        request("pm_settings", {settings: pmSettingsDraft()});
+    }
+    function savePMDefaults() {
+        request("pm_save_defaults", {settings: pmSettingsDraft()});
+    }
+    function usePMDefaults() {
+        request("pm_use_defaults");
     }
     function loadSettings() {
         settingsEditorValues = copyValue(settings);
@@ -1099,11 +1115,15 @@ ApplicationWindow {
                 root.pmProfiles = data;
                 root.loadPMSettings();
             }
-            else if (action === "pm_settings") {
+            else if (action === "pm_settings" || action === "pm_use_defaults") {
                 root.pmSettings = data;
+                if (action === "pm_use_defaults") root.pmProfileEditorLoaded = false;
                 root.loadPMSettings();
                 root.request("pm_snapshot");
-                root.statusMessage = "Project Manager settings saved.";
+                root.statusMessage = action === "pm_use_defaults" ? "Global Project Manager defaults applied." : "Project Manager settings saved.";
+            }
+            else if (action === "pm_save_defaults") {
+                root.statusMessage = "Global Project Manager defaults saved. Current project settings unchanged.";
             }
             else if (action === "pm_stop") {
                 root.request("pm_snapshot");
@@ -2246,6 +2266,8 @@ ApplicationWindow {
                                 RowLayout {
                                     Layout.fillWidth: true
                                     Item { Layout.fillWidth: true }
+                                    ActionButton { text: "Use global defaults"; dark: root.dark; onClicked: root.usePMDefaults() }
+                                    ActionButton { text: "Save as global defaults"; dark: root.dark; onClicked: root.savePMDefaults() }
                                     ActionButton { text: "Save Project Manager settings"; primary: true; dark: root.dark; onClicked: root.savePMSettings() }
                                 }
                                 Item { Layout.preferredHeight: 30 }
@@ -2406,7 +2428,7 @@ ApplicationWindow {
                     TextArea { id: setupCommandsField; objectName: "setupCommandsField"; placeholderText: "Optional: one command per line. Runs inside the worktree .venv.\nExample: python -m pip install -e '.[test]'"; Layout.fillWidth: true; wrapMode: TextEdit.Wrap; selectByMouse: true }
                     Text { text: "Required verification commands — one per line"; color: root.muted; font.pixelSize: 12 }
                     ScrollView { Layout.fillWidth: true; Layout.preferredHeight: 100; TextArea { id: verifyField; color: root.ink; font.family: "monospace"; selectByMouse: true; placeholderText: "python -m pytest -q"; background: Rectangle { color: root.panel; radius: 7; border.color: root.borderColor } } }
-                    RowLayout { ActionButton { objectName: "saveBasicSettingsButton"; text: "Save settings"; primary: true; dark: root.dark; onClicked: root.saveBasicSettings() } ActionButton { text: "Use global defaults"; dark: root.dark; onClicked: root.resetSettings() } ActionButton { text: "Create backup…"; dark: root.dark; onClicked: { pathDialog.operation = "backup"; pathField.text = root.projectPath + "/../AgileCode-backup.zip"; pathDialog.open(); } } }
+                    RowLayout { ActionButton { objectName: "saveBasicSettingsButton"; text: settingsScope.currentIndex === 0 ? "Save settings" : "Save as global defaults"; primary: true; dark: root.dark; onClicked: root.saveBasicSettings() } ActionButton { text: "Use global defaults (Settings & Tools)"; dark: root.dark; onClicked: root.resetSettings() } ActionButton { text: "Create backup…"; dark: root.dark; onClicked: { pathDialog.operation = "backup"; pathField.text = root.projectPath + "/../AgileCode-backup.zip"; pathDialog.open(); } } }
                     Item { Layout.preferredHeight: 40 }
                 }
             }
@@ -2440,7 +2462,8 @@ ApplicationWindow {
                     }
                     RowLayout {
                         Item { Layout.fillWidth: true }
-                        ActionButton { text: "Save tool settings"; primary: true; dark: root.dark; onClicked: root.saveToolSettings() }
+                        ActionButton { text: "Use global defaults (Settings & Tools)"; dark: root.dark; onClicked: root.resetSettings() }
+                        ActionButton { text: toolsScope.currentIndex === 0 ? "Save tool settings" : "Save as global defaults"; primary: true; dark: root.dark; onClicked: root.saveToolSettings() }
                     }
                     Rectangle { Layout.fillWidth: true; height: 1; color: root.borderColor }
                     Text { text: "Discovered skills"; color: root.ink; font.pixelSize: 18; font.weight: Font.DemiBold }

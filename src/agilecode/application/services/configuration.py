@@ -277,13 +277,24 @@ class Configuration:
             raise AgileCodeError("Scope must be global or project.")
         return (await self.snapshots())[scope]
 
-    async def save(self, settings: Settings, scope="project", *, expected=_UNSET) -> None:
+    async def save(self, settings: Settings, scope="project", *, expected=_UNSET,
+                   default_fields: list[str] | None = None) -> None:
         desired = settings.model_dump(mode="json")
         if expected is _UNSET:
             expected = {"values": deepcopy(self._settings_base[scope]),
                         "effective": deepcopy(self._effective_base)}
         baseline = expected.get("effective", expected)
-        changes = {key: value for key, value in desired.items() if baseline.get(key, _UNSET) != value}
+        if default_fields is None:
+            changes = {key: value for key, value in desired.items() if baseline.get(key, _UNSET) != value}
+        else:
+            if scope != "global":
+                raise AgileCodeError("Global defaults must be saved to global scope.")
+            unknown = set(default_fields) - desired.keys()
+            if unknown:
+                raise AgileCodeError("Unknown settings fields: " + ", ".join(sorted(unknown)))
+            # Capture every field explicitly selected as a default, even if
+            # its displayed value is already provided by a project override.
+            changes = {key: desired[key] for key in default_fields}
         await self.patch_settings(changes, scope, expected=expected)
 
     @configuration_write

@@ -20,7 +20,7 @@ from .types import AgileCodeError, DataModel, Event, now, uid
 from agilecode.adapters.store import decode, encode
 from agilecode.adapters.workspace import Workspace
 from agilecode.adapters.presentations import inspect_presentation, render_pdf
-from agilecode.adapters.config_lock import atomic_bytes
+from agilecode.adapters.config_lock import atomic_bytes, shared_file_lock
 from agilecode.application.cancellation import owned_to_thread
 
 
@@ -60,6 +60,7 @@ class ProjectManager:
         self.app = app
         self.root = app.storage / "project_manager"
         self.settings_path = self.root / "settings.json"
+        self.global_settings_path = app.global_root / "project_manager" / "settings.json"
         self.state_path = self.root / "state.json"
         self._checkpoint_pdf_hash = None
         self._checkpoint_render_lock = asyncio.Lock()
@@ -150,8 +151,11 @@ class ProjectManager:
         if migrate:
             await self.migrate_storage()
         self.root.mkdir(parents=True, exist_ok=True)
-        raw_settings = await asyncio.to_thread(self._load_json, self.settings_path, {})
-        self.settings = ProjectManagerSettings.model_validate(raw_settings or {})
+        if self.settings_path.exists():
+            raw_settings = await asyncio.to_thread(self._load_json, self.settings_path, {})
+            self.settings = ProjectManagerSettings.model_validate(raw_settings or {})
+        else:
+            self.settings = await asyncio.to_thread(self._global_defaults)
         raw_state = await asyncio.to_thread(self._load_json, self.state_path, self._default_state())
         state = {**self._default_state(), **(raw_state or {})}
         # A host exit/crash always requires explicit human intervention before PM work resumes.
@@ -504,15 +508,50 @@ class ProjectManager:
             "skills": await asyncio.to_thread(self.app.skills.catalog, ["*"]),
         }
 
-    async def save_settings(self, raw: dict) -> dict:
+    def _global_defaults(self) -> ProjectManagerSettings:
+        if not self.global_settings_path.exists():
+            return ProjectManagerSettings()
+        return ProjectManagerSettings.model_validate_json(
+            self.global_settings_path.read_text(encoding="utf-8")
+        )
+
+    def _validate_settings(self, raw: dict, *, global_defaults=False) -> ProjectManagerSettings:
         settings = ProjectManagerSettings.model_validate(raw)
         if settings.provider_id is not None:
             self.app.config.get_provider(settings.provider_id)
         if settings.profile_id is not None:
             self.profiles.get(settings.profile_id)
-        unknown = set(settings.project_skills) - set(self._skill_records())
-        if unknown:
-            raise AgileCodeError("Unknown project PM skills: " + ", ".join(sorted(unknown)))
+        if global_defaults:
+            available = {skill["id"] for skill in self.app.skills.catalog(["*"])
+                         if skill["scope"] == "global" and "error" not in skill}
+            unknown = set(settings.project_skills) - available
+            if unknown:
+                raise AgileCodeError("Global PM defaults can only include global skills: "
+                                     + ", ".join(sorted(unknown)))
+        else:
+            unknown = set(settings.project_skills) - set(self._skill_records())
+            if unknown:
+                raise AgileCodeError("Unknown project PM skills: " + ", ".join(sorted(unknown)))
+        return settings
+
+    async def save_global_defaults(self, raw: dict) -> dict:
+        """Save reusable settings without changing an existing project's settings or state."""
+        settings = self._validate_settings(raw, global_defaults=True)
+        values = settings.model_dump(mode="json")
+
+        def save():
+            with shared_file_lock(self.global_settings_path):
+                self._write_json(self.global_settings_path, values)
+
+        await conversation_records.owned_finalization(asyncio.to_thread(save))
+        return values
+
+    async def use_global_defaults(self) -> dict:
+        settings = await asyncio.to_thread(self._global_defaults)
+        return await self.save_settings(settings.model_dump(mode="json"))
+
+    async def save_settings(self, raw: dict) -> dict:
+        settings = self._validate_settings(raw)
         async with conversation_records.policy_lock(self.app.store):
             # Publish only after the durable write succeeds, under the same
             # reservation used for the final tool exposure/dispatch check.

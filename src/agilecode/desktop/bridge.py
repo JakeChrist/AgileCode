@@ -165,7 +165,7 @@ class Bridge(QObject):
         if action=="request":
             return {"title":"Exact requests and prompts", "text":json.dumps(await app.exact_requests(d["session"]),indent=2),"language":"json"}
         if action=="settings":
-            await app.config.save(Settings.model_validate(d["settings"]),d.get("scope","project"),**({"expected":d["expected"]} if "expected" in d else {}));return app.config.settings.model_dump(mode="json")
+            await app.config.save(Settings.model_validate(d["settings"]),d.get("scope","project"),default_fields=d.get("default_fields"),**({"expected":d["expected"]} if "expected" in d else {}));return app.config.settings.model_dump(mode="json")
         if action=="reset_settings":
             return await app.config.reset_project(**({"expected":d["expected"]} if "expected" in d else {}))
         if action=="save_team":return {"ref":await app.catalog.save_team(Team.model_validate(d["team"]),d["scope"],**({"expected":d["expected"]} if "expected" in d else {}))}
@@ -217,6 +217,8 @@ class Bridge(QObject):
         if action=="pm_delete_message":return await app.project_manager.delete_message(d["id"])
         if action=="pm_clear_conversation":return await app.project_manager.clear_conversation()
         if action=="pm_settings":return await app.project_manager.save_settings(d["settings"])
+        if action=="pm_save_defaults":return await app.project_manager.save_global_defaults(d["settings"])
+        if action=="pm_use_defaults":return await app.project_manager.use_global_defaults()
         if action=="pm_profile_save":return app.project_manager.save_profile(d["profile"],**({"expected":d["expected"]} if "expected" in d else {}))
         if action=="pm_profile_delete":return await app.project_manager.delete_profile(d["id"],**({"expected":d["expected"]} if "expected" in d else {}))
         if action=="pm_profiles":return app.project_manager.list_profiles()

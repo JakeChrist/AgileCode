@@ -785,6 +785,72 @@ async def test_project_manager_state_persists_and_restart_is_paused(repository, 
 
 
 @pytest.mark.asyncio
+async def test_global_defaults_are_reused_by_new_projects_and_can_be_applied(repository, tmp_path):
+    from conftest import git
+
+    global_root = tmp_path / "global"
+    app = Application(repository, global_root, client=ProjectManagerClient())
+    await app.open(initialize=True)
+    try:
+        pm = app.project_manager
+        await pm.save_settings({"mode": "restricted", "max_concurrent_tickets": 1})
+        defaults = await pm.save_global_defaults({
+            "mode": "fully_automated", "profile_id": "lead-systems-engineer",
+            "max_concurrent_tickets": 3, "formal_checkpoints_enabled": True,
+            "project_instructions": "Reusable project guidance",
+        })
+        assert pm.settings.mode == "restricted"
+        assert pm.settings.max_concurrent_tickets == 1
+        assert json.loads(pm.global_settings_path.read_text(encoding="utf-8")) == defaults
+
+        # Saving as defaults captures even values unchanged in this project.
+        await app.config.patch_settings({"autonomy": "full", "theme": "light",
+                                         "tool_rules": {"git_command": "ask"}})
+        current = app.config.settings.model_copy()
+        await app.config.save(current, "global", default_fields=["autonomy", "theme"])
+        await app.config.save(current, "global", default_fields=["tool_rules"])
+        global_values = json.loads((global_root / "settings.json").read_text(encoding="utf-8"))
+        assert global_values["autonomy"] == "full"
+        assert global_values["theme"] == "light"
+        assert global_values["tool_rules"] == {"git_command": "ask"}
+
+        pm.state["goals"] = ["Existing project goal"]
+        await pm._persist_state()
+    finally:
+        await app.close()
+
+    second = tmp_path / "second-project"
+    second.mkdir()
+    git(second, "init", "-b", "master")
+    git(second, "config", "user.name", "AgileCode Test")
+    git(second, "config", "user.email", "test@example.invalid")
+    git(second, "commit", "--allow-empty", "-m", "Initial fixture")
+    other = Application(second, global_root, client=ProjectManagerClient())
+    await other.open(initialize=True)
+    try:
+        assert other.project_manager.settings.model_dump(mode="json") == defaults
+        assert other.project_manager.state["status"] == "paused"
+        assert other.project_manager.state["goals"] == []
+        assert other.config.settings.autonomy == "full"
+        assert other.config.settings.theme == "light"
+        assert other.config.settings.tool_rules == {"git_command": "ask"}
+    finally:
+        await other.close()
+
+    reopened = Application(repository, global_root, client=ProjectManagerClient())
+    await reopened.open()
+    try:
+        pm = reopened.project_manager
+        assert pm.settings.mode == "restricted"
+        assert await pm.use_global_defaults() == defaults
+        assert pm.state["goals"] == ["Existing project goal"]
+        assert pm.state["status"] == "paused"
+        assert json.loads(pm.settings_path.read_text(encoding="utf-8")) == defaults
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
 async def test_pm_migrates_legacy_storage_preserving_settings_and_state(repository, tmp_path):
     global_root = tmp_path / "global"
     first = Application(repository, global_root, client=ProjectManagerClient())

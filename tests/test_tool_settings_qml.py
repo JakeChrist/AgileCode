@@ -289,6 +289,14 @@ def test_settings_save_uses_original_editor_snapshot(main, scope, save_method, p
     action, payload = backend.calls[-1]
     assert action == "settings" and payload["scope"] == scope
     assert payload["expected"] == settings_snapshots(original)[scope]
+    if scope == "global":
+        if save_method == "saveBasicSettings":
+            assert {"autonomy", "theme", "git_operation_timeout_seconds"} <= set(payload["default_fields"])
+            assert "tool_rules" not in payload["default_fields"]
+        else:
+            assert set(payload["default_fields"]) == {"command_rules", "tool_rules", "mcp_servers"}
+    else:
+        assert "default_fields" not in payload
     assert payload["settings"]["remove_worktree_after_merge"] is True
     if save_method == "saveBasicSettings":
         assert payload["settings"]["git_operation_timeout_seconds"] == 315
@@ -442,6 +450,23 @@ def test_team_editor_keeps_original_target_scope_snapshot(main, scope, rename):
     invoke(manager, "updateTeam", "name", "Another edit")
     click(root, root.findChild(QQuickItem, "teamSave"))
     assert backend.calls[-1][1]["expected"] == payload["team"]
+
+
+def test_pm_defaults_save_and_apply_actions(main):
+    root, backend = main
+    root.setProperty("currentPage", 2)
+    root.findChild(QObject, "pmTabs").setProperty("currentIndex", 1)
+    root.findChild(QObject, "pmMode").setProperty("currentIndex", 0)
+    invoke(root, "savePMDefaults")
+    action, payload = backend.calls[-1]
+    assert action == "pm_save_defaults"
+    assert payload["settings"]["mode"] == "fully_automated"
+    assert payload["settings"]["max_concurrent_tickets"] >= 1
+    assert "formal_checkpoints" in payload["settings"]
+    invoke(root, "usePMDefaults")
+    assert backend.calls[-1][0] == "pm_use_defaults"
+    invoke(root, "savePMSettings")
+    assert backend.calls[-1][0] == "pm_settings"
 
 
 def test_builtin_pm_profile_is_read_only_and_can_be_duplicated(main):
