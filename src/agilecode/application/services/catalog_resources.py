@@ -13,7 +13,7 @@ import yaml
 from pydantic import Field
 
 from agilecode.core.types import AccessDenied, AgileCodeError, Conflict, DataModel, uid
-from agilecode.adapters.config_lock import atomic_json, atomic_bytes, shared_file_lock
+from agilecode.adapters.config_lock import atomic_json, shared_file_lock
 from agilecode.adapters.workspace import digest, inside
 
 _UNSET = object()
@@ -82,64 +82,20 @@ class PMProfile(DataModel):
 class PMProfileLibrary:
     def __init__(self, global_root: Path):
         self.root = global_root / "project_manager" / "profiles"
+        self.builtin_root = Path(__file__).resolve().parents[2] / "resources" / "pm_profiles"
         self._snapshots = {}
         self.coordinator = None
 
-    def install_bundled(self, *, owner=None) -> None:
-        with shared_file_lock(self.root / ".catalog", owner=owner):
-            self._install_bundled_locked()
-
-    def _install_bundled_locked(self) -> None:
-        """Seed packaged PM profiles without replacing profiles edited by the user."""
-        source = Path(__file__).resolve().parents[2] / "resources" / "pm_profiles"
-        if not source.is_dir():
-            return
-        for bundled in sorted(source.glob("*.json")):
-            profile = PMProfile.model_validate_json(bundled.read_text(encoding="utf-8"))
-            if profile.id != bundled.stem:
-                raise AgileCodeError(f"Bundled PM profile ID does not match its filename: {bundled.name}")
-            target = self.root / bundled.name
-            if target.is_symlink():
-                raise AgileCodeError(f"Bundled PM profile destination must not be a symlink: {target}")
-            if target.exists():
-                if not target.is_file():
-                    raise AgileCodeError(f"Bundled PM profile destination is not a file: {target}")
-                self._install_review_skill_upgrade(profile.id, target)
-                continue  # Preserve locally customized profile instructions and skills.
-            self.root.mkdir(parents=True, exist_ok=True)
-            atomic_bytes(target, bundled.read_bytes())
-
-    def _install_review_skill_upgrade(self, identity: str, target: Path) -> None:
-        """One-time addition for users with the original unmodified built-in skill selection."""
-        if identity != "lead-systems-engineer":
-            return
-        marker = self.root / ".lead-systems-engineer-reviews-v1"
-        if marker.is_symlink():
-            raise AgileCodeError(f"Bundled profile upgrade marker must not be a symlink: {marker}")
-        if marker.exists():
-            return
-
-        current = self.get(identity)
-        previous_skills = [
-            "systems-engineering-lifecycle",
-            "technical-planning-delegation",
-            "system-integration-oversight",
-            "system-level-assessment",
-        ]
-        if current.skills == previous_skills:
-            # Preserve edited instructions/name; do not modify customized skill sets.
-            updated = current.model_copy(update={
-                "skills": [*current.skills, "systems-engineering-technical-reviews"]
-            })
-            atomic_json(target, updated.model_dump(mode="json"))
-        # Record that this one-time upgrade was considered. User changes made
-        # afterward, including removing the new skill, must not be undone.
-        atomic_bytes(marker, b"")
+    def _is_builtin(self, identity: str) -> bool:
+        return (self.builtin_root / f"{identity}.json").is_file()
 
     def get(self, identity: str) -> PMProfile:
         if not identity or not identity.replace("-", "").replace("_", "").isalnum():
             raise AgileCodeError("Invalid Project Manager profile ID.")
-        path = self.root / f"{identity}.json"
+        # Package definitions are authoritative. Old locally copied built-ins
+        # are left untouched but never shadow the installed package.
+        root = self.builtin_root if self._is_builtin(identity) else self.root
+        path = root / f"{identity}.json"
         if not path.is_file() or path.is_symlink():
             raise AgileCodeError(f"Project Manager profile {identity!r} was not found.")
         try:
@@ -152,11 +108,13 @@ class PMProfileLibrary:
         return profile
 
     def list(self) -> list[dict]:
-        if not self.root.exists():
-            return []
-        profiles = []
+        profiles = [
+            {**self.get(path.stem).model_dump(mode="json"), "builtin": True}
+            for path in sorted(self.builtin_root.glob("*.json"))
+            if path.is_file() and not path.is_symlink()
+        ]
         for path in sorted(self.root.glob("*.json")):
-            if not path.is_symlink():
+            if not path.is_symlink() and not self._is_builtin(path.stem):
                 profiles.append(self.get(path.stem).model_dump(mode="json"))
         return sorted(profiles, key=lambda item: (item["name"].casefold(), item["id"]))
 
@@ -166,6 +124,8 @@ class PMProfileLibrary:
         identity = payload.get("id") or uid()
         payload["id"] = identity
         profile = PMProfile.model_validate(payload)
+        if self._is_builtin(profile.id):
+            raise AgileCodeError("Built-in Project Manager profiles are read-only. Duplicate the profile to customize it.")
         path = self.root / f"{profile.id}.json"
         with shared_file_lock(self.root / ".catalog"):
             if path.is_symlink():
@@ -188,6 +148,8 @@ class PMProfileLibrary:
 
     def delete(self, identity: str, *, expected=_UNSET) -> None:
         self._check_admission()
+        if self._is_builtin(identity):
+            raise AgileCodeError("Built-in Project Manager profiles cannot be deleted.")
         with shared_file_lock(self.root / ".catalog"):
             prior = self._snapshots.get(identity, _UNSET) if expected is _UNSET else expected
             current = self.get(identity).model_dump(mode="json")

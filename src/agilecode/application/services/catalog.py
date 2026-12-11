@@ -121,8 +121,6 @@ class CatalogService:
 
     async def install_bundled(self, *, owner=None):
         await self.install_skills(owner=owner)
-        from agilecode.application.coordination import settle
-        await settle(asyncio.to_thread(self.profiles.install_bundled, owner=owner))
 
     async def install_skills(self, *, owner=None):
         from agilecode.application.coordination import settle

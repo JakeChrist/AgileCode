@@ -46,8 +46,8 @@ def test_catalog_compatibility_paths_export_the_same_policy_objects(tmp_path):
     for cls in (SkillRegistry, PMProfile, PMProfileLibrary):
         assert cls.__module__ == "agilecode.application.services.catalog_resources"
     profiles = PMProfileLibrary(tmp_path)
-    profiles.install_bundled()
     assert profiles.list() and profiles.get("lead-systems-engineer").skills
+    assert not (profiles.root / "lead-systems-engineer.json").exists()
 
 
 @pytest.mark.asyncio

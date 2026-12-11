@@ -444,6 +444,36 @@ def test_team_editor_keeps_original_target_scope_snapshot(main, scope, rename):
     assert backend.calls[-1][1]["expected"] == payload["team"]
 
 
+def test_builtin_pm_profile_is_read_only_and_can_be_duplicated(main):
+    root, backend = main
+    original = {"id": "lead-systems-engineer", "name": "Lead Systems Engineer",
+                "instructions": "Bundled role", "skills": [], "builtin": True}
+    backend.response.emit("profiles", "pm_profiles", json.dumps({"ok": True, "data": [original]}))
+    root.setProperty("currentPage", 2)
+    root.findChild(QObject, "pmTabs").setProperty("currentIndex", 1)
+    invoke(root, "selectPMProfile", 1)
+    save = root.findChild(QQuickItem, "pmProfileSave")
+    delete = root.findChild(QQuickItem, "pmProfileDelete")
+    name = root.findChild(QObject, "pmProfileName")
+    prompt = root.findChild(QObject, "pmProfilePrompt")
+    assert not value(save, "enabled")
+    assert not value(delete, "enabled")
+    assert not value(name, "enabled")
+    assert value(prompt, "readOnly")
+
+    invoke(root, "startNewPMProfile", True)
+    assert value(name, "enabled")
+    assert not value(prompt, "readOnly")
+    assert value(name, "text") == "Lead Systems Engineer Copy"
+    assert value(prompt, "text") == "Bundled role"
+    click(root, save)
+    action, payload = backend.calls[-1]
+    assert action == "pm_profile_save"
+    assert payload["profile"]["id"] is None
+    assert payload["expected"] is None
+    assert payload["profile"]["instructions"] == "Bundled role"
+
+
 @pytest.mark.parametrize("new_profile", [False, True])
 def test_pm_profile_save_keeps_original_editor_snapshot(main, new_profile):
     root, backend = main

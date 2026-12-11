@@ -104,6 +104,7 @@ ApplicationWindow {
     property var pmExpectedProfile: null
     property bool pmProfileEditorLoaded: false
     property bool pmCreatingProfile: false
+    readonly property bool pmProfileEditable: pmCreatingProfile || (!!pmExpectedProfile && !pmExpectedProfile.builtin)
     property string pmPendingProfileId: ""
     property string pmLoadedSettingsJson: ""
     property string pmLoadedProfilesJson: ""
@@ -588,7 +589,7 @@ ApplicationWindow {
         }
     }
     function pmProfileLabels() {
-        return ["Default Project Manager"].concat(pmProfiles.map(function(p) { return p.name; }));
+        return ["Default Project Manager"].concat(pmProfiles.map(function(p) { return p.name + (p.builtin ? " (built-in)" : ""); }));
     }
     function pmProfileChoiceId(index) {
         return index > 0 && pmProfiles[index - 1] ? pmProfiles[index - 1].id : null;
@@ -2068,28 +2069,31 @@ ApplicationWindow {
                                         onClicked: root.startNewPMProfile(true)
                                     }
                                     ActionButton {
+                                        objectName: "pmProfileDelete"
                                         text: "Delete"; danger: true; dark: root.dark
-                                        enabled: !!root.currentPMProfile() && !root.pmCreatingProfile
+                                        enabled: root.pmProfileEditable && !root.pmCreatingProfile
                                         onClicked: pmProfileDeleteDialog.loadProfile()
                                     }
                                 }
                                 Text {
                                     text: root.pmCreatingProfile ? "New reusable profile"
-                                          : (root.pmEditingProfileId ? "Edits to this global profile affect every project using it." : "Using AgileCode's built-in Project Manager role.")
+                                          : (root.pmExpectedProfile && root.pmExpectedProfile.builtin
+                                             ? "Built-in profile. Automatically updated with AgileCode; duplicate it to customize."
+                                             : (root.pmEditingProfileId ? "Edits to this global profile affect every project using it." : "Using AgileCode's built-in Project Manager role."))
                                     color: root.muted; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true
                                 }
                                 Text { text: "Profile name"; color: root.muted }
                                 Input {
                                     id: pmProfileName; objectName: "pmProfileName"; dark: root.dark; Layout.fillWidth: true
-                                    enabled: root.pmCreatingProfile || root.pmEditingProfileId.length > 0
+                                    enabled: root.pmProfileEditable
                                     placeholderText: "e.g. Research Director"
                                 }
                                 Text { text: "Role instructions"; color: root.muted }
                                 ScrollView {
                                     Layout.fillWidth: true; Layout.preferredHeight: 140; contentWidth: availableWidth; clip: true
                                     TextArea {
-                                        id: pmProfilePrompt; width: parent.width; selectByMouse: true
-                                        readOnly: !root.pmCreatingProfile && !root.pmEditingProfileId
+                                        id: pmProfilePrompt; objectName: "pmProfilePrompt"; width: parent.width; selectByMouse: true
+                                        readOnly: !root.pmProfileEditable
                                         wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
                                         placeholderText: "Define this Project Manager's role and methodology."
                                         color: root.ink
@@ -2104,7 +2108,7 @@ ApplicationWindow {
                                         modified: checked !== !!(root.pmExpectedProfile && (root.pmExpectedProfile.skills || []).indexOf(modelData.id) >= 0)
                                         ToolTip.visible: hovered
                                         ToolTip.text: modelData.description
-                                        enabled: root.pmCreatingProfile || root.pmEditingProfileId.length > 0
+                                        enabled: root.pmProfileEditable
                                         checked: root.pmProfileSkillIds.indexOf(modelData.id) >= 0
                                         onClicked: root.togglePMSkill("profile", modelData.id, checked)
                                         Layout.fillWidth: true
@@ -2122,7 +2126,7 @@ ApplicationWindow {
                                         objectName: "pmProfileSave"
                                         text: root.pmCreatingProfile ? "Create profile" : "Save profile"
                                         primary: true; dark: root.dark
-                                        enabled: (root.pmCreatingProfile || root.pmEditingProfileId.length > 0) && pmProfileName.text.trim().length > 0
+                                        enabled: root.pmProfileEditable && pmProfileName.text.trim().length > 0
                                         onClicked: root.request("pm_profile_save", {profile: {
                                             id: root.pmCreatingProfile ? null : root.pmEditingProfileId,
                                             name: pmProfileName.text.trim(),

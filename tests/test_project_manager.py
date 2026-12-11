@@ -958,8 +958,9 @@ async def test_builtin_pm_prompt_guides_strategic_and_tactical_planning_with_exi
             # built-in starting rule, and their instructions remain intact.
             profile = app.project_manager.profiles.get(profile_id)
             customized = profile.model_dump(mode="json")
+            customized.pop("id")
             customized["instructions"] = "Keep this existing custom role guidance."
-            app.project_manager.save_profile(customized)
+            profile_id = app.project_manager.save_profile(customized)["id"]
 
         await app.project_manager.save_settings({
             "profile_id": profile_id,
@@ -1094,77 +1095,58 @@ async def test_bundled_lead_systems_engineer_profile(repository, tmp_path):
             assert "strategic plan" in skill["instructions"].lower()
             assert "near-term" not in skill["instructions"].lower()
 
-        # Restarting should not replace an existing customized bundled profile.
+        # The built-in definition is read from the package and is read-only.
+        assert not (app.project_manager.profiles.root / f"{profile.id}.json").exists()
+        entry = next(p for p in app.project_manager.list_profiles() if p["id"] == profile.id)
+        assert entry["builtin"] is True
         data = profile.model_dump(mode="json")
         data["instructions"] = "Customized systems engineering oversight."
-        app.project_manager.save_profile(data)
-        app.project_manager.profiles.install_bundled()
-        assert app.project_manager.profiles.get(profile.id).instructions == data["instructions"]
+        with pytest.raises(AgileCodeError, match="read-only"):
+            app.project_manager.save_profile(data)
+        with pytest.raises(AgileCodeError, match="cannot be deleted"):
+            await app.project_manager.delete_profile(profile.id)
+        assert app.project_manager.settings.profile_id == profile.id
+        assert app.project_manager.profiles.get(profile.id) == profile
+
+        # Duplicate and customize under a new identity.
+        data.pop("id")
+        duplicate = app.project_manager.save_profile(data)
+        assert duplicate["id"] != profile.id
+        assert app.project_manager.profiles.get(duplicate["id"]).instructions == data["instructions"]
+        assert app.project_manager.profiles.get(profile.id) == profile
     finally:
         await app.close()
 
 
 @pytest.mark.asyncio
-async def test_lead_engineer_review_skill_upgrades_existing_default_profile_once(repository, tmp_path):
+async def test_existing_project_uses_current_bundled_profile_not_legacy_copy(repository, tmp_path):
     global_root = tmp_path / "global"
-    root = global_root / "project_manager" / "profiles"
-    root.mkdir(parents=True)
-    target = root / "lead-systems-engineer.json"
-    packaged = (
-        Path(__file__).parents[1] / "src" / "agilecode" / "resources"
-        / "pm_profiles" / "lead-systems-engineer.json"
-    )
-    old = json.loads(packaged.read_text(encoding="utf-8"))
-    old["skills"].remove("systems-engineering-technical-reviews")
-    old["instructions"] = "User-customized engineering guidance."
-    target.write_text(json.dumps(old), encoding="utf-8")
-
     app = Application(repository, global_root, client=ProjectManagerClient())
     await app.open(initialize=True)
+    identity = "lead-systems-engineer"
     try:
-        profile = app.project_manager.profiles.get("lead-systems-engineer")
-        assert profile.instructions == old["instructions"]
-        assert profile.skills == [*old["skills"], "systems-engineering-technical-reviews"]
-        assert (root / ".lead-systems-engineer-reviews-v1").exists()
-
-        # Removing the newly added skill later is a user choice, not something
-        # a future startup should silently reverse.
-        saved = profile.model_dump(mode="json")
-        saved["skills"] = old["skills"]
-        app.project_manager.save_profile(saved)
+        await app.project_manager.save_settings({"profile_id": identity})
+        packaged = app.project_manager.profiles.get(identity).model_dump(mode="json")
+        target = app.project_manager.profiles.root / f"{identity}.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        legacy = json.dumps({**packaged, "instructions": "Obsolete local instructions", "skills": []})
+        target.write_text(legacy, encoding="utf-8")
     finally:
         await app.close()
 
     reopened = Application(repository, global_root, client=ProjectManagerClient())
     await reopened.open()
     try:
-        profile = reopened.project_manager.profiles.get("lead-systems-engineer")
-        assert profile.instructions == old["instructions"]
-        assert profile.skills == old["skills"]
+        pm = reopened.project_manager
+        assert pm.settings.profile_id == identity
+        assert pm.profiles.get(identity).model_dump(mode="json") == packaged
+        assert "Strategic planning — overall project" in pm._system_prompt()
+        assert "Obsolete local instructions" not in pm._system_prompt()
+        assert target.read_text(encoding="utf-8") == legacy
+        entries = [p for p in pm.list_profiles() if p["id"] == identity]
+        assert entries == [{**packaged, "builtin": True}]
     finally:
         await reopened.close()
-
-
-@pytest.mark.asyncio
-async def test_lead_engineer_review_skill_respects_existing_custom_skill_set(repository, tmp_path):
-    global_root = tmp_path / "global"
-    root = global_root / "project_manager" / "profiles"
-    root.mkdir(parents=True)
-    target = root / "lead-systems-engineer.json"
-    packaged = (
-        Path(__file__).parents[1] / "src" / "agilecode" / "resources"
-        / "pm_profiles" / "lead-systems-engineer.json"
-    )
-    customized = json.loads(packaged.read_text(encoding="utf-8"))
-    customized["skills"] = ["systems-engineering-lifecycle", "system-level-assessment"]
-    target.write_text(json.dumps(customized), encoding="utf-8")
-
-    app = Application(repository, global_root, client=ProjectManagerClient())
-    await app.open(initialize=True)
-    try:
-        assert app.project_manager.profiles.get("lead-systems-engineer").skills == customized["skills"]
-    finally:
-        await app.close()
 
 
 @pytest.mark.asyncio
