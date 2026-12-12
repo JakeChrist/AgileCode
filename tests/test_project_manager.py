@@ -1379,3 +1379,45 @@ async def test_pm_cancel_ticket_moves_card_and_records_reason(repository, tmp_pa
         assert any("Cancelled ticket: No longer needed" in note["text"] for note in detail["notes"])
     finally:
         await app.close()
+
+
+@pytest.mark.asyncio
+async def test_original_project_git_cannot_delete_or_stage_project_state(repository, tmp_path):
+    from agilecode.core.types import AccessDenied
+    from conftest import git
+
+    ignore = repository / ".gitignore"
+    ignore.write_text(ignore.read_text().replace(".agilecode/\n", ""))
+    git(repository, "add", ".gitignore")
+    git(repository, "commit", "-m", "No runtime ignore rule")
+    before = ignore.read_bytes()
+    exclude = repository / ".git" / "info" / "exclude"
+    before_exclude = exclude.read_bytes()
+
+    app = Application(repository, tmp_path / "global", client=ProjectManagerClient())
+    await app.open(initialize=True)
+    try:
+        ticket = await app.create_ticket("Keep this ticket", "Retain project state.")
+        state = repository / ".agilecode" / "agilecode.db"
+        tool = app.project_manager._tool_manager().tools["git_command"]
+        assert state.exists()
+        assert ignore.read_bytes() == before
+        assert exclude.read_bytes() == before_exclude
+        assert ".agilecode/" in (await app.git.status())
+        assert not await app.git.dirty()
+        assert (await tool.execute({"command": "git status --short"}, "inspect"))["exit_code"] == 0
+        for command in (
+            "git clean -fd", "git clean -ffdx", "git reset --hard HEAD",
+            "git add -A", "git -C . clean -fd", "git worktree remove --force .agilecode/worktrees/other",
+            "git diff --output=.agilecode/agilecode.db",
+            "git -C .agilecode status",
+        ):
+            with pytest.raises(AccessDenied):
+                await tool.execute({"command": command}, "blocked")
+            assert state.exists(), command
+        assert (await app.find_ticket(ticket["id"]))["title"] == "Keep this ticket"
+        assert not await app.git.dirty()
+        (repository / "app.py").write_text("user change")
+        assert await app.git.dirty()
+    finally:
+        await app.close()

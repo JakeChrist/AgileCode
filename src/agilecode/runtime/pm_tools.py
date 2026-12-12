@@ -193,7 +193,7 @@ class CallbackTool(Tool):
 class ProjectGitCommandTool(Tool):
     uncertain_on_interrupt = True
     name = "git_command"
-    description = "Run a local Git command against the project repository. Remote operations and remote-tracking references are blocked."
+    description = "Inspect the original project repository with read-only local Git commands. Project state and source mutations are not permitted; ticket worktrees and engine-owned integration handle changes. Remote operations and remote-tracking references are blocked."
     arguments = GitArgs
 
     def __init__(self, git):

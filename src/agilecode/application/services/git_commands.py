@@ -2,6 +2,8 @@
 from __future__ import annotations
 import shlex
 from agilecode.core.types import AccessDenied, AgileCodeError
+from agilecode.adapters.guard import CommandGuard
+from agilecode.adapters.workspace import Workspace
 
 # Only git_command uses this policy. run_command and engine-owned Git operations
 # retain their existing behavior.
@@ -101,6 +103,13 @@ async def run_git_command(command, *, git=None, shell=None, attempt_id=None, set
                 timeout=settings().shell_command_timeout_seconds, background=False, git_argv=argv)
     if git is None:
         raise AgileCodeError("A Git execution scope is required.")
+    # The original checkout contains the live database and every ticket worktree.
+    # Only inspection is authorized here; mutations belong to ticket worktrees
+    # and engine-owned integration operations, never the PM's raw Git tool.
+    scope = Workspace(git.root, git.root, git.root, readonly=True)
+    decision = CommandGuard(scope).validate_git(argv, git.root, read_only=True)
+    if decision.decision == "block":
+        raise AccessDenied(decision.reason)
     result = await git.run(*argv[1:], check=False)
     return {"status": "completed", "exit_code": result.code,
             "stdout": result.stdout.decode(errors="replace"),

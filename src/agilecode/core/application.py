@@ -141,7 +141,6 @@ class Application:
             if not prior:
                 identity["id"] = uid()
                 await self.store.execute("INSERT INTO meta VALUES('project',?)", (encode(identity),))
-            ignored_changed = await self.git.ensure_ignore() if initialize else False
             # A current schema can still contain older settings/discussion data.
             legacy_discussion = await self.store.one(
                 "SELECT 1 FROM messages WHERE session_id='project-discussion' LIMIT 1")
@@ -171,8 +170,8 @@ class Application:
             else:
                 await self.execution_ops.load_interrupted_blockers()
             self.opened = True
-            return {"project": str(self.root), "initialized": not exists, "gitignore_changed": ignored_changed,
-                    "notice": "Commit the .gitignore change before starting a clean-base ticket." if ignored_changed else ""}
+            return {"project": str(self.root), "initialized": not exists, "gitignore_changed": False,
+                    "notice": ""}
         except BaseException:
             await self.store.close()
             self.owner.close()

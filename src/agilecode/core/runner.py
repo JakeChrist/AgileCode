@@ -243,7 +243,7 @@ class ProcessRunner:
                 return {"commit": run["final_oid"], "files": await self.git.changed_files(run["base_oid"], run["final_oid"]), "message": "Previously committed; verified without a duplicate commit."}
             raise Conflict("Recorded final commit does not match current ticket HEAD.")
         current = await self.git.head_tree(ctx.workspace)
-        status = await self.git.status(ctx.workspace)
+        status = await self.git.source_status(ctx.workspace)
         if status:
             raise Conflict(
                 "Commit Work requires the prior steps' committed files. "
@@ -291,7 +291,7 @@ class ProcessRunner:
 
     @staticmethod
     def _write_process_output(workspace: Path, filename: str, contents: str) -> str:
-        """Make a verbatim, Git-excluded, read-only-to-agents copy of a stored step result."""
+        """Make a verbatim, source-status-excluded, read-only-to-agents copy of a stored step result."""
         private = workspace / ".agilecode"
         directory = private / "step-outputs"
         if private.is_symlink() or directory.is_symlink():

@@ -24,7 +24,7 @@ def launch(project=None,global_root=None):
     root=Path(project).expanduser().resolve()
     initialize=not (root/".agilecode/agilecode.db").exists()
     if initialize:
-        answer=QMessageBox.question(None,"Initialize AgileCode?",f"Create project data under {root}/.agilecode and add .agilecode/ to .gitignore?\n\nYour source files will not be changed.")
+        answer=QMessageBox.question(None,"Initialize AgileCode?",f"Create project data under {root}/.agilecode?\n\nYour source files and Git ignore rules will not be changed.")
         if answer!=QMessageBox.StandardButton.Yes:return 0
     bridge=Bridge(root,global_root,initialize)
     engine=QQmlApplicationEngine()

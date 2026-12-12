@@ -44,18 +44,19 @@ class CommandGuard:
         target = raw if raw.is_absolute() else cwd / raw
         return self.workspace.resolve(str(target), write=write)
 
-    def _check_git_scope(self, args: list[str], cwd: Path, *, read_only: bool) -> None:
+    def _check_git_scope(self, args: list[str], cwd: Path, *, read_only: bool,
+                         literal_argv: bool = False) -> None:
         j = 0
         git_cwd = cwd
         while j < len(args) and args[j].startswith("-"):
             arg = args[j]
             if arg == "-C" and j + 1 < len(args):
                 if args[j + 1]:
-                    if read_only:
-                        target = self._path(args[j + 1], git_cwd, write=False)
-                    else:
+                    if literal_argv:
                         # git_command supplies literal argv, not shell expressions.
                         target = self.workspace.resolve(str(git_cwd / args[j + 1]), write=False)
+                    else:
+                        target = self._path(args[j + 1], git_cwd, write=False)
                     if target is not None:
                         if not inside(target, self.workspace.root):
                             raise AccessDenied("Git targets another checkout.")
@@ -66,6 +67,8 @@ class CommandGuard:
             else:
                 raise AccessDenied("Git global overrides are not allowed; use the provided Git tools.")
         if read_only and (j >= len(args) or args[j] not in self.READ_GIT):
+            if literal_argv:
+                raise AccessDenied("Git access to the original project checkout is read-only to protect its source and AgileCode project state. Use ticket worktrees for changes.")
             raise AccessDenied("Git commits, refs, branches, configuration and integration are managed by the process engine. Use git_command for local Git operations.")
         for arg in args[j + 1:]:
             if arg.startswith("--output="):
@@ -73,15 +76,15 @@ class CommandGuard:
             if arg in {"--output", "--ext-diff", "--textconv", "--no-index"}:
                 raise AccessDenied("This Git option requires an engine-owned operation.")
 
-    def validate_git(self, argv: list[str], cwd: Path) -> ContainmentDecision:
-        """Check dedicated Git tool containment, not its already-validated verb policy."""
+    def validate_git(self, argv: list[str], cwd: Path, *, read_only: bool = False) -> ContainmentDecision:
+        """Check literal Git invocation scope; original-project access is read-only."""
         cwd = cwd.resolve()
         if not inside(cwd, self.workspace.root):
             return ContainmentDecision("block", "Shell cwd is outside this ticket worktree; recreate the shell.", str(cwd))
         if not argv or argv[0] != "git" or any("\x00" in arg for arg in argv):
             return ContainmentDecision("block", "Expected one local Git invocation.", str(cwd))
         try:
-            self._check_git_scope(argv[1:], cwd, read_only=False)
+            self._check_git_scope(argv[1:], cwd, read_only=read_only, literal_argv=True)
         except (AccessDenied, ValueError, OSError) as exc:
             return ContainmentDecision("block", str(exc), str(cwd))
         return ContainmentDecision("ok", "Git invocation passed worktree scope checks.", str(cwd))

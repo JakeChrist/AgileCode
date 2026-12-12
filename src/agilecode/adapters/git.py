@@ -84,17 +84,25 @@ class GitRepository:
     async def status(self, cwd: Path | None = None) -> str:
         return (await self.run("status", "--porcelain=v1", "--untracked-files=all", cwd=cwd)).text
 
-    async def dirty(self, cwd: Path | None = None) -> bool:
-        return bool(await self.status(cwd))
+    async def source_status(self, cwd: Path | None = None) -> str:
+        """Source changes, excluding only AgileCode's own untracked runtime files.
 
-    async def ensure_ignore(self) -> bool:
-        path = self.root / ".gitignore"
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
-        if ".agilecode/" in {line.strip().lstrip('/') for line in text.splitlines()}:
-            return False
-        with path.open("a", encoding="utf-8") as f:
-            f.write(("\n" if text and not text.endswith("\n") else "") + ".agilecode/\n")
-        return True
+        Normal Git status and ignore rules remain untouched. In the original
+        checkout the state directory is private; in a ticket worktree only
+        the engine's disposable step-output copies are excluded.
+        """
+        cwd = cwd or self.root
+        private = ".agilecode" if cwd.resolve() == self.root else ".agilecode/step-outputs"
+        visible = (await self.run("status", "--porcelain=v1", "--untracked-files=all",
+                                  "--", ".", f":(top,exclude){private}", cwd=cwd)).text
+        # Never hide tracked changes, even in an internal path accidentally
+        # committed or staged by the user.
+        tracked = (await self.run("status", "--porcelain=v1", "--untracked-files=no",
+                                  "--", private, cwd=cwd)).text
+        return "\n".join(item for item in (visible, tracked) if item)
+
+    async def dirty(self, cwd: Path | None = None) -> bool:
+        return bool(await self.source_status(cwd))
 
     async def add_worktree(self, path: Path, branch: str | None, base_oid: str) -> None:
         async with self.admin_lock:
@@ -286,6 +294,8 @@ class GitRepository:
 
     async def reset_to_commit(self, cwd: Path, branch: str, target: str) -> str:
         """Return the ticket branch and worktree to the recorded prior step commit."""
+        if cwd.resolve() == self.root:
+            raise Conflict("Ticket reset cannot operate on the original project checkout or its AgileCode state.")
         await self.verify_worktree(cwd, branch)
         await self.run("reset", "--hard", target, cwd=cwd)
         # A revert restores only the recorded Git commit, without preserving

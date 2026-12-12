@@ -7,30 +7,32 @@ from agilecode.adapters.git import GitRepository
 
 
 @pytest.mark.asyncio
-async def test_step_commits_are_preserved_without_squashing(repository):
+async def test_step_commits_are_preserved_without_squashing(repository, tmp_path):
     git = GitRepository(repository)
-    branch = await git.branch(repository)
-    base = await git.head(repository)
+    work = tmp_path / "ticket"
+    branch = "ticket-history"
+    await git.add_worktree(work, branch, await git.head(repository))
+    base = await git.head(work)
 
-    (repository / "requirements.md").write_text("REQ-1: Expected behavior\n")
-    requirements = await git.commit_step(repository, branch, "Define Requirements", attempt_id="req")
-    (repository / "architecture.md").write_text("Initial architecture\n")
-    old_architecture = await git.commit_step(repository, branch, "Define Technical Changes", attempt_id="arch1")
-    (repository / "plan.md").write_text("Initial plan\n")
-    await git.commit_step(repository, branch, "Plan Implementation", attempt_id="plan1")
+    (work / "requirements.md").write_text("REQ-1: Expected behavior\n")
+    requirements = await git.commit_step(work, branch, "Define Requirements", attempt_id="req")
+    (work / "architecture.md").write_text("Initial architecture\n")
+    old_architecture = await git.commit_step(work, branch, "Define Technical Changes", attempt_id="arch1")
+    (work / "plan.md").write_text("Initial plan\n")
+    await git.commit_step(work, branch, "Plan Implementation", attempt_id="plan1")
 
-    await git.reset_to_commit(repository, branch, requirements)
-    assert await git.head(repository) == requirements
-    assert not (repository / "architecture.md").exists()
-    assert not (repository / "plan.md").exists()
+    await git.reset_to_commit(work, branch, requirements)
+    assert await git.head(work) == requirements
+    assert not (work / "architecture.md").exists()
+    assert not (work / "plan.md").exists()
 
-    (repository / "architecture.md").write_text("Corrected architecture\n")
-    corrected = await git.commit_step(repository, branch, "Define Technical Changes", attempt_id="arch2")
+    (work / "architecture.md").write_text("Corrected architecture\n")
+    corrected = await git.commit_step(work, branch, "Define Technical Changes", attempt_id="arch2")
     assert corrected != old_architecture
-    (repository / "plan.md").write_text("Corrected plan\n")
-    planned = await git.commit_step(repository, branch, "Plan Implementation", attempt_id="plan2")
+    (work / "plan.md").write_text("Corrected plan\n")
+    planned = await git.commit_step(work, branch, "Plan Implementation", attempt_id="plan2")
     final = await git.final_commit(
-        repository, branch, planned, await git.head_tree(repository),
+        work, branch, planned, await git.head_tree(work),
         "Commit Work", attempt_id="final",
     )
     history = (await git.run("rev-list", "--reverse", f"{base}..{final}")).text.splitlines()
@@ -40,20 +42,39 @@ async def test_step_commits_are_preserved_without_squashing(repository):
 
 
 @pytest.mark.asyncio
-async def test_git_reset_handles_file_directory_transition(repository):
+async def test_git_reset_handles_file_directory_transition(repository, tmp_path):
+    git = GitRepository(repository)
+    work = tmp_path / "ticket"
+    branch = "ticket-history"
+    await git.add_worktree(work, branch, await git.head(repository))
+    (work / "engine").write_text("old file\n")
+    baseline = await git.commit_step(work, branch, "Old architecture")
+
+    (work / "engine").unlink()
+    (work / "engine").mkdir()
+    (work / "engine" / "main.py").write_text("print('new')\n")
+    await git.commit_step(work, branch, "New architecture")
+
+    await git.reset_to_commit(work, branch, baseline)
+    assert (work / "engine").is_file()
+    assert (work / "engine").read_text() == "old file\n"
+
+
+@pytest.mark.asyncio
+async def test_reset_rejects_original_checkout_and_preserves_project_state(repository):
+    from agilecode.core.types import Conflict
+
     git = GitRepository(repository)
     branch = await git.branch(repository)
-    (repository / "engine").write_text("old file\n")
-    baseline = await git.commit_step(repository, branch, "Old architecture")
-
-    (repository / "engine").unlink()
-    (repository / "engine").mkdir()
-    (repository / "engine" / "main.py").write_text("print('new')\n")
-    await git.commit_step(repository, branch, "New architecture")
-
-    await git.reset_to_commit(repository, branch, baseline)
-    assert (repository / "engine").is_file()
-    assert (repository / "engine").read_text() == "old file\n"
+    base = await git.head(repository)
+    state = repository / ".agilecode"
+    state.mkdir()
+    (state / "agilecode.db").write_bytes(b"project data")
+    (repository / "app.py").write_text("keep local changes")
+    with pytest.raises(Conflict, match="original project checkout"):
+        await git.reset_to_commit(repository, branch, base)
+    assert (state / "agilecode.db").read_bytes() == b"project data"
+    assert (repository / "app.py").read_text() == "keep local changes"
 
 
 @pytest.mark.asyncio
@@ -97,36 +118,38 @@ async def test_reset_restores_only_committed_files_in_ticket_worktree(repository
 
 
 @pytest.mark.asyncio
-async def test_reset_to_previous_step_after_diverging_corrections(repository):
+async def test_reset_to_previous_step_after_diverging_corrections(repository, tmp_path):
     git = GitRepository(repository)
-    branch = await git.branch(repository)
+    work = tmp_path / "ticket"
+    branch = "ticket-history"
+    await git.add_worktree(work, branch, await git.head(repository))
 
-    (repository / "requirements.md").write_text("Requirements\n")
-    requirements = await git.commit_step(repository, branch, "Requirements", attempt_id="req")
-    (repository / "implementation.md").write_text("First version\n")
-    first_implementation = await git.commit_step(repository, branch, "Implement", attempt_id="impl1")
-    (repository / "review.md").write_text("First review\n")
-    await git.commit_step(repository, branch, "Review", attempt_id="review1")
+    (work / "requirements.md").write_text("Requirements\n")
+    requirements = await git.commit_step(work, branch, "Requirements", attempt_id="req")
+    (work / "implementation.md").write_text("First version\n")
+    first_implementation = await git.commit_step(work, branch, "Implement", attempt_id="impl1")
+    (work / "review.md").write_text("First review\n")
+    await git.commit_step(work, branch, "Review", attempt_id="review1")
 
     # A correction discards the first implementation from the active history.
-    await git.reset_to_commit(repository, branch, requirements)
-    (repository / "implementation.md").write_text("Revised version\n")
-    await git.commit_step(repository, branch, "Implement", attempt_id="impl2")
-    (repository / "review.md").write_text("Revised review\n")
-    await git.commit_step(repository, branch, "Review", attempt_id="review2")
+    await git.reset_to_commit(work, branch, requirements)
+    (work / "implementation.md").write_text("Revised version\n")
+    await git.commit_step(work, branch, "Implement", attempt_id="impl2")
+    (work / "review.md").write_text("Revised review\n")
+    await git.commit_step(work, branch, "Review", attempt_id="review2")
     assert (await git.run("merge-base", "--is-ancestor", first_implementation, "HEAD",
-                          cwd=repository, check=False)).code != 0
+                          cwd=work, check=False)).code != 0
 
     # Deleting the old review must restore the previous implementation commit,
     # even though that commit is not an ancestor of the current branch.
-    (repository / "uncommitted.txt").write_text("Current step work\n")
-    assert await git.reset_to_commit(repository, branch, first_implementation) == first_implementation
-    assert await git.head(repository) == first_implementation
+    (work / "uncommitted.txt").write_text("Current step work\n")
+    assert await git.reset_to_commit(work, branch, first_implementation) == first_implementation
+    assert await git.head(work) == first_implementation
     assert (await git.run("rev-parse", branch)).text == first_implementation
-    assert (repository / "implementation.md").read_text() == "First version\n"
-    assert not (repository / "review.md").exists()
-    assert not (repository / "uncommitted.txt").exists()
-    assert not await git.dirty(repository)
+    assert (work / "implementation.md").read_text() == "First version\n"
+    assert not (work / "review.md").exists()
+    assert not (work / "uncommitted.txt").exists()
+    assert not await git.dirty(work)
 
 
 @pytest.mark.asyncio

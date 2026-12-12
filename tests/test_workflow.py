@@ -8,7 +8,13 @@ from conftest import ScriptClient, git
 
 
 @pytest.mark.asyncio
-async def test_twelve_steps_final_commit_merge_cleanup(repository, tmp_path):
+@pytest.mark.parametrize("ignore_runtime", [True, False])
+async def test_twelve_steps_final_commit_merge_cleanup(repository, tmp_path, ignore_runtime):
+    if not ignore_runtime:
+        ignore = repository / ".gitignore"
+        ignore.write_text(ignore.read_text().replace(".agilecode/\n", ""))
+        git(repository, "add", ".gitignore")
+        git(repository, "commit", "-m", "No runtime ignore rule")
     app=Application(repository,tmp_path/"global",client=ScriptClient())
     await app.open(initialize=True)
     try:

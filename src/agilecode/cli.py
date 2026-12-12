@@ -17,7 +17,7 @@ def parser():
     p.add_argument("--global-dir",default=None,help="Override ~/.agilecode (useful for isolated tests)")
     p.add_argument("--json",action="store_true",help="Print structured JSON instead of the board table")
     sub=p.add_subparsers(dest="command",required=True)
-    q=sub.add_parser("init",help="Initialize project data and add .agilecode/ to .gitignore");q.add_argument("path",nargs="?")
+    q=sub.add_parser("init",help="Initialize project data without modifying Git ignore rules");q.add_argument("path",nargs="?")
     sub.add_parser("gui",help="Launch the replaceable QML desktop frontend")
     q=sub.add_parser("board");q.add_argument("--filter",default="");q.add_argument("--archived",action="store_true")
     q=sub.add_parser("create");q.add_argument("title");q.add_argument("--description",default="");q.add_argument("--description-file");q.add_argument("--team");q.add_argument("--process");q.add_argument("--parent");q.add_argument("--provider");q.add_argument("--ready",action="store_true");q.add_argument("--request-id",help="Reuse this ID only when retrying the same creation")
