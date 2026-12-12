@@ -366,6 +366,32 @@ async def test_pm_receives_technical_recovery_notices_as_distinct_from_ticket_fa
 
 
 @pytest.mark.asyncio
+async def test_pm_receives_exact_integration_error_and_has_resolution_tools(repository, tmp_path):
+    app = Application(repository, tmp_path / "global", client=ProjectManagerClient())
+    await app.open(initialize=True)
+    try:
+        pm = app.project_manager
+        assert {"get_merge_conflicts","resolve_merge_conflicts","retry_integration"} <= set(pm._tool_manager().tools)
+        ticket = await app.create_ticket("Unintegrated work", "Do not mark this Done.")
+        with pytest.raises(AgileCodeError, match="Integration moves the ticket to Done"):
+            await pm._move_ticket({"ticket":ticket["id"],"state":"Done"},"premature-done")
+        await pm.save_settings({"mode":"fully_automated"})
+        await pm.resume()
+        for field in ("error","message"):
+            app.events.emit(Event("IntegrationBlocked",ticket["id"],data={field:"CONFLICT (" + field + "): app.py"}))
+        async with asyncio.timeout(3):
+            while True:
+                messages = [item["body"].get("content","") for item in await app.store.messages("project-manager")]
+                if all(any("CONFLICT (" + field + "): app.py" in message for message in messages)
+                       for field in ("error","message")):
+                    break
+                await asyncio.sleep(0.01)
+        assert (await app.find_ticket(ticket["id"]))["state"] != "Done"
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
 async def test_pausing_busy_pm_does_not_pause_executing_ticket_or_lose_context(repository, tmp_path):
     from test_git_recovery import setup_run
 

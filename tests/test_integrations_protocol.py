@@ -78,6 +78,8 @@ async def test_pm_resolves_actual_conflict_without_repeating_procedure(repositor
         git(repository,'add','app.py');git(repository,'commit','-m','Add target annotation')
         old=git(repository,'rev-parse','HEAD')
         candidate=await app.prepare_integration(ticket['id'])
+        if candidate['state']=='awaiting_review':
+            candidate=await app.approve_integration(candidate['id'],candidate['candidate_oid'],candidate['target_oid'])
         assert candidate['state']=='blocked',candidate
         assert git(repository,'rev-parse','HEAD')==old
         pm=app.project_manager
@@ -90,8 +92,11 @@ async def test_pm_resolves_actual_conflict_without_repeating_procedure(repositor
         assert not resolution['remaining']
         latest=await app.find_ticket(ticket['id'])
         await app.edit_ticket(ticket['id'],expected_revision=latest['revision'],merge_auto=True)
+        (repository/'parallel.txt').write_text('parallel work\n')
+        git(repository,'add','parallel.txt');git(repository,'commit','-m','Parallel change')
         result=await pm._retry_integration({'ticket':ticket['id']},'retry')
-        assert result['state']=='integrated',result
+        assert result['state']=='Done',result
+        assert (repository/'parallel.txt').read_text()=='parallel work\n'
         assert (repository/'app.py').read_text()=='def answer():\n    return 2  # target annotation\n'
         assert (await app.find_ticket(ticket['id']))['state']=='Done'
         assert not await app.store.query("SELECT * FROM attempts WHERE run_id=? AND phase<>'development'",(run['id'],))

@@ -95,6 +95,19 @@ async def test_target_advance_merges_without_repeating_verification(repository,t
     finally:await app.close()
 
 @pytest.mark.asyncio
+async def test_external_merge_is_recognized_without_an_integration_receipt(repository,tmp_path):
+    app,ticket,run=await setup_run(repository,tmp_path/'global')
+    try:
+        finished=await app.wait_for_run(run['id'])
+        await app.prepare_integration(ticket['id'])
+        git(repository,'merge','--ff-only',finished['final_oid'])
+        result=await app.prepare_integration(ticket['id'])
+        assert result['state']=='integrated',result
+        assert (await app.find_ticket(ticket['id']))['state']=='Done'
+    finally:await app.close()
+
+
+@pytest.mark.asyncio
 async def test_cleanup_preserves_unknown_ignored_files(repository,tmp_path):
     app,ticket,run=await setup_run(repository,tmp_path/'global')
     try:

@@ -725,6 +725,9 @@ class ExecutionOperations:
                 await self.store.execute("UPDATE operations SET status='dispatched',updated=? WHERE id=?",(now(),'continuation:'+run_id))
         except (AgileCodeError, Conflict) as exc:
             await self.store.activity('ContinuationDeferred', {'run_id':run_id, 'message':str(exc)},run['ticket_id'])
+            if (await self.find_ticket(run['ticket_id']))['state'] == 'In Progress':
+                await self.store.update('runs',run_id,error=str(exc),updated=now())
+                self.events.emit(Event('IntegrationBlocked',run['ticket_id'],run_id,data={'error':str(exc)}))
 
 
 
@@ -1159,8 +1162,15 @@ class ExecutionOperations:
             cancellation_checkpoint()
             # This admitted ticket continuation is independent of the calling
             # conversation, just like an execution launched by coordinator.spawn.
+            async def integrate():
+                try:
+                    return await self.merges.prepare(ticket['id'],rebuild=rebuild,resume=resume)
+                except Exception as exc:
+                    if run and run['state'] == 'completed':
+                        await self.store.update('runs',run['id'],error=str(exc),updated=now())
+                    raise
             with detached_cancellation():
-                task = asyncio.create_task(self.merges.prepare(ticket['id'],rebuild=rebuild,resume=resume),name='integrate-'+ticket['key'])
+                task = asyncio.create_task(integrate(),name='integrate-'+ticket['key'])
             self.integration_tasks[ticket['id']] = task
             def report(completed):
                 if not completed.cancelled() and completed.exception():

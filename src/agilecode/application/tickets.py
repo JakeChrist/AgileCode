@@ -482,6 +482,14 @@ class TicketOperations:
                             stopping = True
                             await self.execution.stop_ticket(ticket['id'])
                             stopping = False
+                            # A merge already underway may finish while this move
+                            # waits. Honor the explicit move after integration.
+                            latest = await self.find_ticket(ticket['id'])
+                            if (latest['state'] == 'Done' and latest['revision'] == revision + 1
+                                    and latest['selected_run_id'] == ticket['selected_run_id']
+                                    and latest['board_transition_id'].startswith('integration-complete:')):
+                                revision = latest['revision']
+                                changed = target != latest['state']
                         def commit(c):
                             current = c.execute('SELECT * FROM tickets WHERE id=?', (ticket['id'],)).fetchone()
                             if current['revision'] != revision:

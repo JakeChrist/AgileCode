@@ -897,7 +897,21 @@ class ProjectManager:
             args["ticket"], args["path"], args["resolution"], args.get("content"))
 
     async def _retry_integration(self, args, execution_id):
-        return await self.app.prepare_integration(args["ticket"], wait=True, resume=True)
+        ticket = await self.app.find_ticket(args["ticket"])
+        run = await self.app.selected_run(ticket["id"])
+        # Older PM versions could mark an unintegrated ticket Done. Reopen
+        # that retained commit only on an explicit integration retry.
+        if ticket["state"] == "Done" and run and run["state"] == "completed" and run["final_oid"]:
+            await self.app.move_ticket(ticket["id"], "In Progress", expected_revision=ticket["revision"],
+                caller=self._ticket_caller(), activate=False)
+        record = await self.app.prepare_integration(ticket["id"], wait=True, resume=True)
+        if record and record["state"] == "integrated":
+            return {"ticket":ticket["key"],"state":"Done"}
+        return {"ticket":ticket["key"],"state":"In Progress",
+                "error":record.get("error") if record else None,
+                "message":"Automatic integration is disabled; use the existing manual merge control."
+                    if record and record["state"] == "awaiting_review" else
+                    "Inspect the Git error and resolve any conflicts before retrying."}
 
     async def _get_step_output(self, args, execution_id):
         return await self.app.project_queries.pm_step_attempt(args["ticket"], args["attempt"])

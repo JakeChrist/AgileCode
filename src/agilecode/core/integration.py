@@ -90,7 +90,9 @@ class MergeCoordinator:
 
     async def _merge(self, record, oid, report):
         work = Path(record["workspace"])
-        result = await self.app.git.run("merge", "--no-edit", "--no-overwrite-ignore", oid, cwd=work, check=False)
+        if not await self._is_worktree(work):
+            raise AgileCodeError("Merge worktree is missing or invalid: " + str(work))
+        result = await self.app.git.run("merge", "--no-edit", "--no-autostash", "--no-overwrite-ignore", oid, cwd=work, check=False)
         if result.code:
             report["conflicts"] = await self._conflicts(work)
             output = (result.stdout + b"\n" + result.stderr).decode(errors="replace").strip()
@@ -113,8 +115,14 @@ class MergeCoordinator:
         await app.store.update("runs", record["run_id"], error=None, updated=now())
         return await app.store.get("integrations", record["id"])
 
+    async def _is_worktree(self, work):
+        if not work.is_dir():
+            return False
+        top = await self.app.git.run("rev-parse", "--show-toplevel", cwd=work, check=False)
+        return top.code == 0 and Path(top.text).resolve() == work.resolve()
+
     async def _pending_merge(self, work):
-        return work.is_dir() and (await self.app.git.run(
+        return await self._is_worktree(work) and (await self.app.git.run(
             "rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=work, check=False)).code == 0
 
     async def _prepare(self, ticket_id: str, *, rebuild=False, resume=False, _owner=None) -> dict:
@@ -127,10 +135,9 @@ class MergeCoordinator:
             old = await app.store.one("SELECT * FROM integrations WHERE run_id=? ORDER BY created DESC LIMIT 1", (run["id"],))
             target_oid = await self._target(run["base_branch"])
             auto = permits_automatic_integration(ticket, app.config.settings)
-            if old and old["state"] == "integrated":
-                return old
-            pending = bool(old and await self._pending_merge(Path(old["workspace"])))
-            if old and (pending or old["candidate_oid"]):
+            existing = bool(old and await self._is_worktree(Path(old["workspace"])))
+            pending = bool(existing and await self._pending_merge(Path(old["workspace"])))
+            if old and (existing or old["candidate_oid"]):
                 record = old
                 report = decode(record["report"], {})
             else:
@@ -161,9 +168,14 @@ class MergeCoordinator:
                         raise Conflict(record.get("error") or "Merge conflict: " + ", ".join(report["conflicts"]))
                     await app.git.run("commit", "-m", f"Integrate {ticket['key']}: {ticket['title']}", cwd=work)
                     record = await self._ready(record, report)
+                elif existing and (await app.git.run("merge-base", "--is-ancestor",
+                        run["final_oid"], await app.git.head(work), check=False)).code == 0:
+                    # A committed conflict resolution is reusable after interruption.
+                    record = await self._ready(record, report)
                 elif not record.get("candidate_oid"):
                     cancellation_checkpoint()
-                    await settle(app.git.add_worktree(work, None, target_oid))
+                    if not existing:
+                        await settle(app.git.add_worktree(work, None, target_oid))
                     report["strategy"] = ("fast_forward" if (await app.git.run(
                         "merge-base", "--is-ancestor", target_oid, run["final_oid"], check=False)).code == 0 else "merge")
                     try:
@@ -174,6 +186,8 @@ class MergeCoordinator:
                 else:
                     await app.store.update("integrations", identity, state="awaiting_review", auto=int(auto), updated=now())
                     record = await app.store.get("integrations", identity)
+                await app.store.update("integrations", identity, auto=int(auto), updated=now())
+                record = await app.store.get("integrations", identity)
                 app.events.emit(Event("IntegrationReady", ticket["id"], run["id"],
                     data={"integration_id":identity,"candidate_oid":record["candidate_oid"],"target_oid":record["target_oid"],"auto":bool(auto)}))
                 if auto:
@@ -240,6 +254,9 @@ class MergeCoordinator:
     async def resolve_merge_conflicts(self, ticket_id, path, resolution, content=None):
         app = self.app
         ticket = await app.find_ticket(ticket_id)
+        task = app.integration_tasks.get(ticket["id"])
+        if task and not task.done():
+            await asyncio.shield(task)
         owner = "integration:" + uid()
         async with app.coordinator.activity(ticket["id"], owner, "integration",
                 check=lambda:app.require_eligible(ticket["id"], "integration")):
@@ -286,9 +303,10 @@ class MergeCoordinator:
         # blocked candidate that recovery would no longer inspect.
         def record(c):
             current = c.execute('SELECT * FROM integrations WHERE id=?', (identity,)).fetchone()
-            if current['state'] not in {'integrated', 'applying', 'uncertain'}:
-                c.execute("UPDATE integrations SET state='blocked',report=?,error=?,updated=? WHERE id=?",
-                          (encode(report), error, now(), identity))
+            if current['state'] != 'integrated':
+                state = current['state'] if current['state'] in {'applying', 'uncertain'} else 'blocked'
+                c.execute("UPDATE integrations SET state=?,report=?,error=?,updated=? WHERE id=?",
+                          (state, encode(report), error, now(), identity))
         await self.app.store.transaction(record)
         return await self.app.store.get('integrations', identity)
 
@@ -321,9 +339,6 @@ class MergeCoordinator:
             facts = await app.require_eligible(record['ticket_id'],'integration')
             if facts['selected_run_id'] != record['run_id']:
                 raise Conflict('Integration belongs to historical work, not the selected execution.')
-            report = decode(record['report'],{})
-            report['completion_origin'] = {'run_id':record['run_id'],'transition_id':facts['transition_id']}
-            await app.store.update('integrations',identity,report=encode(report),updated=now())
             for activity in app.coordinator.activities.get(record['ticket_id'],[]):
                 if activity.owner == owner:
                     activity.cancellable = False
@@ -351,20 +366,25 @@ class MergeCoordinator:
             expected_target = target
             if not expected_candidate:
                 raise Conflict("No committed merge candidate. Use retry_integration after resolving the Git error.")
-            if record["target_oid"] != target:
-                # Other tickets may have merged since preparation. Merge the new
-                # target into the candidate, keeping any PM conflict resolutions.
-                work = Path(record["workspace"])
+            work = Path(record["workspace"])
+            if await self._pending_merge(work):
+                raise Conflict(record.get("error") or "A merge is in progress; resolve conflicts and use retry_integration.")
+            if (await app.git.run("merge-base", "--is-ancestor", target, expected_candidate, check=False)).code != 0:
+                # Merge the latest target into the committed candidate, preserving
+                # PM resolutions. Git decides whether the merge succeeds.
+                if not work.exists():
+                    await settle(app.git.add_worktree(work, None, expected_candidate))
                 report = decode(record["report"], {})
                 report["target_oid"] = target
                 report["strategy"] = "merge"
-                await app.store.update("integrations", identity, target_oid=target, updated=now())
                 try:
                     await self._merge(record, target, report)
                 finally:
                     await app.store.update("integrations", identity, report=encode(report), updated=now())
                 record = await self._ready(record, report)
                 expected_candidate = record["candidate_oid"]
+            await app.store.update("integrations", identity, target_oid=target, updated=now())
+            record = await app.store.get("integrations", identity)
             operation_id = "integrate:" + identity
             async with policy_lock(app.store):
                 # Recheck after awaited Git validation, ordered with both config
@@ -375,10 +395,12 @@ class MergeCoordinator:
                     return record
                 cancellation_checkpoint()
                 op = await app.store.one("SELECT * FROM operations WHERE id=?", (operation_id,))
+                data = encode({"target":expected_target,"candidate":expected_candidate})
                 if not op:
                     await app.store.insert("operations", {"id":operation_id,"kind":"integration_apply","owner_id":identity,
-                        "data":encode({"target":expected_target,"candidate":expected_candidate,
-                                       "origin":decode(record['report'],{}).get('completion_origin')}),"status":"prepared","created":now(),"updated":now()})
+                        "data":data,"status":"prepared","created":now(),"updated":now()})
+                else:
+                    await app.store.update("operations", operation_id, data=data, status="prepared", result=None, updated=now())
                 cancellation_checkpoint()
                 await app.store.update("integrations", identity, state="applying", updated=now())
                 # This is the final gate. After dispatch only settle and record
@@ -390,7 +412,7 @@ class MergeCoordinator:
                     await app.store.update("operations", operation_id, status="cancelled",
                         result=encode({"effect":"not_applied"}), updated=now())
                     raise
-                apply_task = asyncio.create_task(app.git.run("merge", "--ff-only", "--no-overwrite-ignore", expected_candidate, check=False))
+                apply_task = asyncio.create_task(app.git.run("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", expected_candidate, check=False))
             try:
                 merged = await settle(apply_task)
                 if merged.code:
