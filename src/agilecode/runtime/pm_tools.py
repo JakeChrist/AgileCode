@@ -17,6 +17,16 @@ class TicketArgs(DataModel):
     ticket: str = Field(min_length=1)
 
 
+class MergeConflictsArgs(TicketArgs):
+    path: str | None = Field(default=None, description="Omit to list conflicts; provide a conflicting path to inspect its Git index versions.")
+
+
+class ResolveMergeConflictsArgs(TicketArgs):
+    path: str = Field(min_length=1)
+    resolution: Literal["ours", "theirs", "delete", "content"]
+    content: str | None = Field(default=None, description="Complete resolved text; required only for resolution=content.")
+
+
 class StepAttemptArgs(TicketArgs):
     attempt: str = Field(min_length=1)
 

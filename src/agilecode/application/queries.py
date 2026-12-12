@@ -18,6 +18,14 @@ def read_only_process(run):
         return False
 
 
+def displayed_execution_state(state, final_oid, error):
+    if state == 'completed' and final_oid:
+        if error:
+            return 'merge_conflict' if error.startswith('Merge conflict') else 'integration_failed'
+        return 'integrating'
+    return state
+
+
 def classify_run(run, *, analysis_evidence=False):
     if not run:
         return {'classification': 'never_started', 'finished': False, 'unfinished': False}
@@ -139,7 +147,7 @@ class TicketQueries:
     async def board(self, query='', *, include_archived=False):
         rows = await self.store.query(
             "SELECT t.*,r.id AS run_id,r.state AS execution_state,r.step_index,"
-            "r.snapshot AS run_snapshot,r.error AS run_error FROM tickets t "
+            "r.snapshot AS run_snapshot,r.error AS run_error,r.final_oid AS run_final_oid FROM tickets t "
             "LEFT JOIN runs r ON r.id=t.selected_run_id "
             "WHERE (? OR t.archived=0) AND (t.title LIKE ? OR t.key LIKE ? OR t.description LIKE ?) "
             "ORDER BY t.priority DESC,t.position,t.created",
@@ -148,6 +156,7 @@ class TicketQueries:
         timings = await self.work_time.summaries()
         for ticket in rows:
             ticket["work_time"] = timings.get(ticket["id"])
+            ticket["execution_state"] = displayed_execution_state(ticket["execution_state"], ticket.pop("run_final_oid"), ticket["run_error"])
             snapshot = ticket.pop("run_snapshot", None)
             ticket.update(step_name="", step_position=None, step_total=None, step_complete=False)
             if not snapshot:

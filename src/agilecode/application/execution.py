@@ -629,8 +629,6 @@ class ExecutionOperations:
             if unmet:
                 raise AgileCodeError('Incomplete dependencies: ' + ', '.join(t['key'] for t in unmet))
             branch, base = await self.git.branch(), await self.git.head()
-            from .prerequisites import prerequisite_inputs
-            await prerequisite_inputs(self, ticket_id, branch)
             if await self.git.dirty() and not allow_dirty_base:
                 raise AgileCodeError('The original checkout has uncommitted changes. Commit them, or explicitly start from committed HEAD; uncommitted changes are never copied into a ticket.')
             team = ensure_commit_stage(await self.config.get_team(ticket['team_ref']), ticket['process_id'])
@@ -1152,6 +1150,9 @@ class ExecutionOperations:
     async def prepare_integration(self,ticket_id,*,wait=True,rebuild=False,resume=False):
         cancellation_checkpoint()
         ticket = await self.find_ticket(ticket_id)
+        run = await self.selected_run(ticket['id'])
+        if run and run['state'] == 'integrated':
+            return await self.store.one("SELECT * FROM integrations WHERE run_id=? AND state='integrated' ORDER BY updated DESC LIMIT 1", (run['id'],))
         await self.require_eligible(ticket['id'], 'integration')
         task = self.integration_tasks.get(ticket['id'])
         if not task or task.done():
@@ -1163,7 +1164,7 @@ class ExecutionOperations:
             self.integration_tasks[ticket['id']] = task
             def report(completed):
                 if not completed.cancelled() and completed.exception():
-                    self.events.emit(Event('IntegrationBlocked',ticket['id'],data={'message':str(completed.exception())}))
+                    self.events.emit(Event('IntegrationBlocked',ticket['id'],data={'error':str(completed.exception())}))
             task.add_done_callback(report)
         return await task if wait else {'status':'preparing'}
 

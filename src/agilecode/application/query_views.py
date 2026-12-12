@@ -76,7 +76,7 @@ class ProjectQueries:
 
     async def pm_ticket(self, identity):
         """Compact PM-facing projection of the same selected-run facts."""
-        from .queries import TicketQueries
+        from .queries import TicketQueries, displayed_execution_state
         tickets = TicketQueries(self.store, work_time=self.work_time)
         # This is model context, not the GUI's full ticket detail or export.
         # Do not send snapshots, step contexts, historical discussions, or job logs.
@@ -106,6 +106,7 @@ class ProjectQueries:
         result["run"] = {key: run[key] for key in (
             "id", "state", "step_index", "corrections", "error", "final_oid",
         )}
+        result["run"]["state"] = displayed_execution_state(run["state"], run["final_oid"], run["error"])
         attempts = await self.store.query(
             "SELECT id,step_id,number,status,created,finished FROM attempts "
             "WHERE run_id=? AND phase='development' ORDER BY rowid",

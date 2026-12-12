@@ -69,33 +69,32 @@ async def test_real_http_protocol_demo(tmp_path):
     assert all(step['status']=='completed' for step in result['steps'])
     assert result['http_requests']>=16
 
-class ConflictClient(ScriptClient):
-    def action(self,messages):
-        if 'CURRENT STEP: Resolve merge conflicts' in messages[0]['content']:
-            results=[]
-            for message in messages:
-                if message['role']=='tool':results.append(json.loads(message['content']))
-            if not results:return 'read_file',{'path':'app.py'}
-            if len(results)==1:
-                return 'write_file',{'path':'app.py','content':'def answer():\n    return 2  # target annotation\n','expected_hash':results[0]['data']['hash']}
-            return 'finish_step',{'status':'PASS','summary':'Combined ticket behavior and target annotation','output':'Resolved the conflict by retaining the target annotation and returning 2.'}
-        return super().action(messages)
-
 @pytest.mark.asyncio
-async def test_conflicting_merge_runs_resolver_verify_and_review(repository,tmp_path):
-    app,ticket,run=await setup_run(repository,tmp_path/'global',ConflictClient())
+async def test_pm_resolves_actual_conflict_without_repeating_procedure(repository,tmp_path):
+    app,ticket,run=await setup_run(repository,tmp_path/'global',ScriptClient())
     try:
         done=await app.wait_for_run(run['id']);assert done['state']=='completed',done
         (repository/'app.py').write_text('def answer():\n    return 1  # target annotation\n')
         git(repository,'add','app.py');git(repository,'commit','-m','Add target annotation')
         old=git(repository,'rev-parse','HEAD')
         candidate=await app.prepare_integration(ticket['id'])
-        assert candidate['state']=='awaiting_review',candidate
+        assert candidate['state']=='blocked',candidate
         assert git(repository,'rev-parse','HEAD')==old
-        report=json.loads(candidate['report']);assert 'app.py' in report['conflicts']
-        assert len(report['validation_attempts'])==3
-        await app.approve_integration(candidate['id'],candidate['candidate_oid'],candidate['target_oid'])
+        pm=app.project_manager
+        assert (await pm._get_merge_conflicts({'ticket':ticket['id']},'inspect'))['conflicts']==['app.py']
+        versions=await pm._get_merge_conflicts({'ticket':ticket['id'],'path':'app.py'},'read')
+        assert 'target annotation' in versions['versions']['ours']['content']
+        assert 'return 2' in versions['versions']['theirs']['content']
+        resolution=await pm._resolve_merge_conflicts({'ticket':ticket['id'],'path':'app.py','resolution':'content',
+            'content':'def answer():\n    return 2  # target annotation\n'},'resolve')
+        assert not resolution['remaining']
+        latest=await app.find_ticket(ticket['id'])
+        await app.edit_ticket(ticket['id'],expected_revision=latest['revision'],merge_auto=True)
+        result=await pm._retry_integration({'ticket':ticket['id']},'retry')
+        assert result['state']=='integrated',result
         assert (repository/'app.py').read_text()=='def answer():\n    return 2  # target annotation\n'
+        assert (await app.find_ticket(ticket['id']))['state']=='Done'
+        assert not await app.store.query("SELECT * FROM attempts WHERE run_id=? AND phase<>'development'",(run['id'],))
     finally:await app.close()
 
 class FalsePass(ScriptClient):

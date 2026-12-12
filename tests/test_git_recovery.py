@@ -77,24 +77,21 @@ async def test_question_survives_engine_restart_without_new_attempt(repository,t
     finally:await reopened.close()
 
 @pytest.mark.asyncio
-async def test_stale_approval_rejected_then_combined_tree_revalidated(repository,tmp_path):
+async def test_target_advance_merges_without_repeating_verification(repository,tmp_path):
     app,ticket,run=await setup_run(repository,tmp_path/'global')
     try:
         completed=await app.wait_for_run(run['id']);assert completed['state']=='completed',completed
         candidate=await app.prepare_integration(ticket['id'])
         (repository/'other.txt').write_text('another ticket change\n')
         git(repository,'add','other.txt');git(repository,'commit','-m','Concurrent unrelated change')
-        original=git(repository,'rev-parse','HEAD')
-        with pytest.raises(Conflict):await app.approve_integration(candidate['id'],candidate['candidate_oid'],candidate['target_oid'])
-        assert git(repository,'rev-parse','HEAD')==original
-        rebuilt=await app.prepare_integration(ticket['id'],rebuild=True)
-        assert rebuilt['state']=='awaiting_review',rebuilt
-        report=json.loads(rebuilt['report'])
-        assert report['strategy']=='merge' and len(report['validation_attempts'])==2
-        await app.approve_integration(rebuilt['id'],rebuilt['candidate_oid'],rebuilt['target_oid'])
+        (repository/'local-only.txt').write_text('uncommitted user data\n')
+        integrated=await app.approve_integration(candidate['id'],candidate['candidate_oid'],candidate['target_oid'])
+        assert integrated['state']=='integrated',integrated
         assert (repository/'other.txt').read_text()=='another ticket change\n'
         assert (repository/'app.py').read_text().endswith('return 2\n')
-        assert len(git(repository,'rev-list','--parents','-n','1','HEAD').split())==3
+        assert (repository/'local-only.txt').read_text()=='uncommitted user data\n'
+        assert (await app.find_ticket(ticket['id']))['state']=='Done'
+        assert not await app.store.query("SELECT * FROM attempts WHERE run_id=? AND phase<>'development'",(run['id'],))
     finally:await app.close()
 
 @pytest.mark.asyncio

@@ -246,31 +246,26 @@ async def test_manual_integration_and_cleanup_are_owned_before_move(repository,t
 
 
 @pytest.mark.asyncio
-async def test_integrated_outcome_recovers_board_continuation_twice(repository,tmp_path,monkeypatch):
+async def test_integration_marks_done_even_if_cleanup_fails(repository,tmp_path,monkeypatch):
     app = Application(repository,tmp_path/'global',client=ScriptClient())
     await app.open(initialize=True)
-    ticket,run,record = await completed_development(app)
-    async def crash_after_effect(_):
-        raise RuntimeError('simulated loss after Git and cleanup before board continuation')
-    monkeypatch.setattr(app.merges,'_complete_board',crash_after_effect)
-    with pytest.raises(RuntimeError):
-        await app.approve_integration(record['id'],record['candidate_oid'],record['target_oid'])
-    assert (await app.store.get('integrations',record['id']))['state'] == 'integrated'
-    assert (await app.find_ticket(ticket['id']))['state'] == 'In Progress'
-    await app.close()
-    revision = None
-    for _ in range(2):
-        reopened = Application(repository,tmp_path/'global',client=ScriptClient())
-        await reopened.open()
-        try:
-            current = await reopened.find_ticket(ticket['id'])
-            assert current['state'] == 'Done'
-            if revision is not None:
-                assert current['revision'] == revision
-            revision = current['revision']
-            assert (await reopened.store.get('operations','integration-board:'+record['id']))['status'] == 'completed'
-        finally:
-            await reopened.close()
+    try:
+        ticket,run,record = await completed_development(app)
+        async def crash_after_effect(*args, **kwargs):
+            raise RuntimeError('simulated cleanup failure after Git')
+        monkeypatch.setattr(app.merges,'cleanup',crash_after_effect)
+        integrated=await app.approve_integration(record['id'],record['candidate_oid'],record['target_oid'])
+        assert integrated['state']=='integrated'
+        assert (await app.find_ticket(ticket['id']))['state']=='Done'
+        assert (await app.selected_run(ticket['id']))['state']=='integrated'
+    finally:
+        await app.close()
+    reopened = Application(repository,tmp_path/'global',client=ScriptClient())
+    await reopened.open()
+    try:
+        assert (await reopened.find_ticket(ticket['id']))['state']=='Done'
+    finally:
+        await reopened.close()
 
 
 @pytest.mark.asyncio

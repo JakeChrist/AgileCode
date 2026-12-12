@@ -126,14 +126,13 @@ async def test_auto_permission_revoked_during_git_validation_prevents_dispatch(r
         await app.config.save(Settings(autonomy='full', merge_on_completion=True))
         target = await app.git.head()
         entered = asyncio.Event()
-        snapshot = app.git.snapshot_tree
-        async def held_validation(work, *args, **kwargs):
-            result = await snapshot(work, *args, **kwargs)
-            if Path(work) == Path(record['workspace']):
-                entered.set()
-                await release.wait()
+        branch = app.git.branch
+        async def held_branch(*args, **kwargs):
+            result = await branch(*args, **kwargs)
+            entered.set()
+            await release.wait()
             return result
-        monkeypatch.setattr(app.git, 'snapshot_tree', held_validation)
+        monkeypatch.setattr(app.git, 'branch', held_branch)
         apply = asyncio.create_task(app.merges.apply(record['id'], record['candidate_oid'], record['target_oid'], automatic=True))
         await asyncio.wait_for(entered.wait(), 5)
         if publication == 'ticket':

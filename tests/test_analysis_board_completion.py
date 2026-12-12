@@ -141,7 +141,7 @@ async def legacy_analysis(app):
 
 
 @pytest.mark.asyncio
-async def test_legacy_analysis_stays_historical_and_cannot_supply_files(repository, tmp_path):
+async def test_legacy_analysis_stays_historical_and_done_dependency_is_accepted(repository, tmp_path):
     app = Application(repository, tmp_path / "global", client=AnalysisClient())
     await app.open(initialize=True)
     ticket, run = await legacy_analysis(app)
@@ -156,9 +156,8 @@ async def test_legacy_analysis_stays_historical_and_cannot_supply_files(reposito
         target = await reopened.create_ticket("Consumer", "Needs the missing report.")
         await reopened.add_dependency(target["id"], ticket["id"])
         await reopened.move_ticket(target["id"], "Ready")
-        from agilecode.core.types import Conflict
-        with pytest.raises(Conflict, match="no integrated committed deliverable"):
-            await reopened.start_ticket(target["id"])
+        await reopened.start_ticket(target["id"])
+        assert await reopened.selected_run(target["id"]) is not None
     finally:
         await reopened.close()
 

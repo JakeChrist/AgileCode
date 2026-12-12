@@ -421,6 +421,10 @@ class ProjectManager:
             "or engineering approach is defective. Repeated technical errors alone never justify "
             "cancelling, deleting, or recreating tickets. Preserve existing work and let the "
             "conversation engine recover; distinguish these events from actual engineering findings. "
+            "INTEGRATION: Successful Git integration automatically moves the ticket to Done. "
+            "Never use move_ticket to mark unintegrated work Done. On IntegrationBlocked, read the actual Git error. "
+            "Use get_merge_conflicts to inspect each conflict, resolve_merge_conflicts to stage the chosen resolution, "
+            "and retry_integration to finish. Do not repeat the ticket procedure or remove its dependencies to bypass an error. "
             "Record the reason for any deliberate ticket cancellation using cancel_ticket, "
             "which stops execution, retains the cancelled run, and moves the ticket to the Cancelled board column. "
             "Use add_ticket_note to preserve other ticket decisions or relevant context. "
@@ -759,6 +763,11 @@ class ProjectManager:
             description = (f"TECHNICAL EXECUTION UPDATE ({stage}): ticket {event.ticket_id}; "
                            f"issue={details.get('issue', 'unknown')}; {details.get('message', '')}. "
                            "The ticket's work is preserved; this is not an engineering failure.")
+        elif event.kind == "IntegrationBlocked":
+            error = details.get("error") or details.get("message") or "No Git error was supplied; inspect the ticket."
+            description = (f"IntegrationBlocked: ticket {event.ticket_id}; {error}. "
+                           "The committed ticket work is retained. Use get_merge_conflicts, "
+                           "resolve_merge_conflicts and retry_integration; do not mark the ticket Done yourself.")
         elif event.kind == "ExecutionInterrupted":
             category = details.get("category", "execution")
             description = (f"ExecutionInterrupted: ticket {event.ticket_id}; "
@@ -880,6 +889,16 @@ class ProjectManager:
     async def _get_ticket(self, args, execution_id):
         return await self.app.project_queries.pm_ticket(args["ticket"])
 
+    async def _get_merge_conflicts(self, args, execution_id):
+        return await self.app.merges.get_merge_conflicts(args["ticket"], args.get("path"))
+
+    async def _resolve_merge_conflicts(self, args, execution_id):
+        return await self.app.merges.resolve_merge_conflicts(
+            args["ticket"], args["path"], args["resolution"], args.get("content"))
+
+    async def _retry_integration(self, args, execution_id):
+        return await self.app.prepare_integration(args["ticket"], wait=True, resume=True)
+
     async def _get_step_output(self, args, execution_id):
         return await self.app.project_queries.pm_step_attempt(args["ticket"], args["attempt"])
 
@@ -988,6 +1007,12 @@ class ProjectManager:
 
     async def _move_ticket(self, args, execution_id):
         ticket = await self.app.find_ticket(args["ticket"])
+        if args["state"] == "Done" and ticket["state"] != "Done":
+            # Done is the outcome of integration, not a PM override. The human
+            # board controls remain authoritative for deliberate manual moves.
+            run = await self.app.selected_run(ticket["id"])
+            if not run or run["state"] != "integrated":
+                raise AgileCodeError("Integration moves the ticket to Done. Resolve any Git error and use retry_integration.")
         return await self.app.move_ticket(ticket["id"], args["state"], expected_revision=ticket["revision"],
             position=args.get("position"), request_id=execution_id, caller=self._ticket_caller())
 

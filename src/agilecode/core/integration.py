@@ -1,7 +1,7 @@
-"""Serialized target application, isolated candidates, and AI-assisted merge review.
+"""Ordinary Git integration with isolated conflict resolution.
 
-An integration candidate is bound to target/ticket OIDs. The original checkout is
-not a scratch area. No push, force reset, or implicit branch switch occurs here.
+Git decides whether a merge succeeds. The PM resolves actual conflicts; team
+procedures are never repeated. The original checkout is not a scratch area.
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .types import AgileCodeError, Conflict, NeedsReview, Event, Team, Step, ResultStatus, now, uid
+from .types import AgileCodeError, Conflict, Event, now, uid
 from agilecode.adapters.store import encode, decode
 from agilecode.application.coordination import settle
 from agilecode.application.cancellation import cancellation_checkpoint, current_cancellation
@@ -75,10 +75,47 @@ class MergeCoordinator:
         async with self.app.coordinator.activity(ticket_id,owner,'integration',
                 check=lambda:self.app.require_eligible(ticket_id,'integration')):
             result = await self._prepare(ticket_id,rebuild=rebuild,resume=resume,_owner=owner)
-        token = current_cancellation()
-        if result and result['state'] == 'integrated' and not (token and token.cancelled):
-            await self._complete_board(result)
         return result
+
+    async def _conflicts(self, work):
+        result = await self.app.git.run("ls-files", "-u", "-z", cwd=work)
+        conflicts = {}
+        for entry in result.stdout.split(b"\0"):
+            if entry:
+                meta, path = entry.split(b"\t", 1)
+                mode, oid, stage = meta.decode().split()
+                name = path.decode("utf-8", errors="surrogateescape")
+                conflicts.setdefault(name, {})[stage] = {"mode": mode, "oid": oid}
+        return conflicts
+
+    async def _merge(self, record, oid, report):
+        work = Path(record["workspace"])
+        result = await self.app.git.run("merge", "--no-edit", "--no-overwrite-ignore", oid, cwd=work, check=False)
+        if result.code:
+            report["conflicts"] = await self._conflicts(work)
+            output = (result.stdout + b"\n" + result.stderr).decode(errors="replace").strip()
+            prefix = "Merge conflict" if report["conflicts"] else "Git merge failed"
+            raise Conflict(f"{prefix}: {output}")
+        report["conflicts"] = {}
+
+    async def _ready(self, record, report):
+        app = self.app
+        work = Path(record["workspace"])
+        candidate = await app.git.head(work)
+        tree = await app.git.head_tree(work)
+        ref = f"refs/agilecode/integrations/{record['id']}"
+        previous = await app.git.run("rev-parse", "--verify", ref, check=False)
+        if previous.code or previous.text != candidate:
+            await app.git.publish_ref(ref, candidate, None if previous.code else previous.text)
+        report["validation"] = "Git merge completed; no additional team procedure."
+        await app.store.update("integrations", record["id"], candidate_oid=candidate, tree=tree,
+                               state="awaiting_review", report=encode(report), error=None, updated=now())
+        await app.store.update("runs", record["run_id"], error=None, updated=now())
+        return await app.store.get("integrations", record["id"])
+
+    async def _pending_merge(self, work):
+        return work.is_dir() and (await self.app.git.run(
+            "rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=work, check=False)).code == 0
 
     async def _prepare(self, ticket_id: str, *, rebuild=False, resume=False, _owner=None) -> dict:
         app = self.app
@@ -86,137 +123,162 @@ class MergeCoordinator:
         async with self.prepare_locks.setdefault(ticket["id"], asyncio.Lock()):
             run = await app.selected_run(ticket["id"])
             if not run or run["state"] not in {"completed", "integrated"} or not run["final_oid"]:
-                raise AgileCodeError("Only a completed, committed ticket can be integrated.")
+                raise AgileCodeError("Finish the ticket's procedure and commit before integration.")
             old = await app.store.one("SELECT * FROM integrations WHERE run_id=? ORDER BY created DESC LIMIT 1", (run["id"],))
-            if old and (old["state"] == "integrated" or (old["state"] == "awaiting_review" and not rebuild)):
-                if resume and old["state"] == "awaiting_review" and old["auto"]:
-                    return await self.apply(old["id"], old["candidate_oid"], old["target_oid"], automatic=True, _owner=_owner)
-                return old
-            if await app.git.head(Path(run["workspace"])) != run["final_oid"] or await app.git.snapshot_tree(Path(run["workspace"])) != run["final_tree"]:
-                raise Conflict("The completed ticket worktree changed. Do not integrate stale verification.")
             target_oid = await self._target(run["base_branch"])
-            identity = uid()
-            work = app.storage / "integration" / identity
             auto = permits_automatic_integration(ticket, app.config.settings)
-            record = {"id": identity, "ticket_id": ticket["id"], "run_id": run["id"], "target_branch": run["base_branch"],
-                      "target_oid": target_oid, "ticket_oid": run["final_oid"], "workspace": str(work), "state": "preparing",
-                      "auto": int(auto), "report": "{}", "created": now(), "updated": now()}
-            await app.store.insert("integrations", record)
-            report = {"target_oid": target_oid, "ticket_oid": run["final_oid"], "validation_attempts": [], "conflicts": [],
-                      "completion_origin": {"run_id": run['id'], "transition_id": run['board_transition_id']}}
+            if old and old["state"] == "integrated":
+                return old
+            pending = bool(old and await self._pending_merge(Path(old["workspace"])))
+            if old and (pending or old["candidate_oid"]):
+                record = old
+                report = decode(record["report"], {})
+            else:
+                identity = uid()
+                work = app.storage / "integration" / identity
+                record = {"id": identity, "ticket_id": ticket["id"], "run_id": run["id"],
+                          "target_branch": run["base_branch"], "target_oid": target_oid,
+                          "ticket_oid": run["final_oid"], "workspace": str(work), "state": "preparing",
+                          "auto": int(auto), "report": "{}", "created": now(), "updated": now()}
+                await app.store.insert("integrations", record)
+                report = {"target_oid": target_oid, "ticket_oid": run["final_oid"],
+                          "validation_attempts": [], "conflicts": []}
+            identity = record["id"]
+            work = Path(record["workspace"])
             try:
-                ancestor = await app.git.run("merge-base", "--is-ancestor", target_oid, run["final_oid"], check=False)
-                if ancestor.code == 0:
-                    # The reviewed ticket tree already contains the exact target.
-                    cancellation_checkpoint()
-                    await settle(app.git.add_worktree(work, None, run["final_oid"]))
-                    candidate, tree = run["final_oid"], run["final_tree"]
-                    report["strategy"] = "fast_forward"
-                    report["validation"] = "Reuses completed process evidence for the exact unchanged ticket tree."
-                else:
+                # A merge performed outside AgileCode is still a merge.
+                if (await app.git.run("merge-base", "--is-ancestor", run["final_oid"], target_oid, check=False)).code == 0:
+                    await app.store.update("integrations", identity, candidate_oid=target_oid,
+                                           target_oid=target_oid, tree=(await app.git.run("rev-parse", target_oid + "^{tree}")).text,
+                                           report=encode(report), updated=now())
+                    record = await app.store.get("integrations", identity)
+                    await self._mark_integrated(record, "integrate:" + identity)
+                    return await app.store.get("integrations", identity)
+                if pending:
+                    report["conflicts"] = await self._conflicts(work)
+                    await app.store.update("integrations", identity, report=encode(report), updated=now())
+                    if report["conflicts"]:
+                        raise Conflict(record.get("error") or "Merge conflict: " + ", ".join(report["conflicts"]))
+                    await app.git.run("commit", "-m", f"Integrate {ticket['key']}: {ticket['title']}", cwd=work)
+                    record = await self._ready(record, report)
+                elif not record.get("candidate_oid"):
                     cancellation_checkpoint()
                     await settle(app.git.add_worktree(work, None, target_oid))
-                    cancellation_checkpoint()
-                    merge = await app.git.run("merge", "--no-ff", "--no-commit", run["final_oid"], cwd=work, check=False)
-                    unmerged = await app.git.run("ls-files", "-u", "-z", cwd=work)
-                    report["strategy"] = "merge"
-                    if merge.code and not unmerged.stdout:
-                        raise AgileCodeError("Git could not prepare a candidate: " + merge.stderr.decode(errors="replace"))
-                    conflicts = {}
-                    for entry in unmerged.stdout.split(b"\0"):
-                        if not entry: continue
-                        meta, path = entry.split(b"\t", 1)
-                        mode, oid, stage = meta.decode().split()
-                        name = path.decode("utf-8", errors="strict")
-                        if mode == "160000":
-                            raise NeedsReview("Conflicting submodule state requires manual handling.")
-                        conflicts.setdefault(name, {})[stage] = {"mode": mode, "oid": oid}
-                    report["conflicts"] = conflicts
-                    await app.store.update("integrations", identity, report=encode(report))
-                    runtime = app._runtime(run, workspace=work, phase=f"integration:{identity}")
-                    self.runtimes[identity] = runtime
-                    from agilecode.adapters.environment import WorktreeEnvironment
-                    cancellation_checkpoint()
-                    runtime.environment = await WorktreeEnvironment(runtime.shell, app.config.settings).prepare()
-                    snapshot = decode(run["snapshot"])
-                    team = Team.model_validate(snapshot["team"])
-                    process = team.process(snapshot["process_id"])
-                    context = {"integration_id": identity, "diff_base": target_oid,
-                               "merge_base": (await app.git.run("merge-base", target_oid, run["final_oid"])).text,
-                               "target_oid": target_oid, "ticket_oid": run["final_oid"],
-                               "conflict_stages": conflicts,
-                               "instruction": "Validate the combined code, not only this ticket in isolation. Preserve both branches' intended behavior."}
-                    # Include recent completed ticket specifications that contributed to this target.
-                    contributors = await app.store.query("SELECT tickets.key,tickets.title,tickets.description,runs.final_oid FROM runs JOIN tickets ON tickets.id=runs.ticket_id WHERE runs.state='integrated' ORDER BY runs.updated DESC LIMIT 12")
-                    context["recent_integrated_tickets"] = contributors
-                    validation_steps = [step for step in process.steps if step.kind in {"verify", "review"}]
-                    if conflicts and not validation_steps:
-                        raise NeedsReview("Merge conflicts require review: this process has no configured integration verification/review stages. Retained candidate and both source branches are unchanged.")
-                    if conflicts:
-                        versions = {}
-                        for name, stages in conflicts.items():
-                            if not app.git.eligible(name, tracked=True):
-                                raise NeedsReview("A conflict touches a protected/internal path: " + name)
-                            versions[name] = {}
-                            for stage, entry in stages.items():
-                                data = (await app.git.run("cat-file", "blob", entry["oid"])).stdout
-                                if b"\0" in data:
-                                    raise NeedsReview("Binary conflict requires explicit human resolution: " + name)
-                                versions[name][{"1":"base", "2":"target", "3":"ticket"}[stage]] = data.decode("utf-8", errors="strict")
-                        context["conflict_versions"] = versions
-                        source = next((s for s in process.steps if s.kind == "implement"), process.steps[0])
-                        resolver = Step(id="integration_resolve", name="Resolve merge conflicts", team_member_id=source.team_member_id,
-                            kind="implement", prompt="Resolve the recorded conflicts in this isolated candidate worktree. Read the base, target and ticket versions and requirements. Use guarded file edits, never Git add/commit/merge. Ask the user when intent is ambiguous. Return PASS only after every textual conflict is deliberately resolved.")
-                        cancellation_checkpoint()
-                        await self._stage(record, run, team, process, resolver, runtime, context, report)
-                        for name in conflicts:
-                            file = work/name
-                            if file.exists() and not file.is_symlink():
-                                text = file.read_text(encoding="utf-8", errors="replace")
-                                if any(line.startswith(("<<<<<<< ", ">>>>>>> ")) or line == "=======" for line in text.splitlines()):
-                                    raise NeedsReview("Conflict markers remain in " + name)
-                    for source in validation_steps:
-                        stage = source.model_copy(update={"id": "integration_" + source.id,
-                            "name": "Validate integration: " + source.name, "correction_target": None})
-                        cancellation_checkpoint()
-                        await self._stage(record, run, team, process, stage, runtime, context, report)
-                    tree = await app.git.snapshot_tree(work)
-                    # Commit a validated combined tree in the detached candidate, never
-                    # the ticket branch. Normal Git commit hooks still run.
-                    cancellation_checkpoint()
-                    await app.git.run("read-tree", tree, cwd=work)
-                    cancellation_checkpoint()
-                    await app.git.run("commit", "-m", f"Integrate {ticket['key']}: {ticket['title']}", cwd=work)
-                    candidate = await app.git.head(work)
-                    if (await app.git.run("rev-parse", "HEAD^{tree}", cwd=work)).text != tree or await app.git.snapshot_tree(work) != tree:
-                        raise Conflict("Commit hooks changed the validated integration tree; review again.")
-                    parents = (await app.git.run("rev-list", "--parents", "-n", "1", candidate)).text.split()[1:]
-                    if parents != [target_oid, run["final_oid"]]:
-                        raise Conflict("The integration candidate has unexpected parents.")
-                    report["validation"] = ("Configured verification/review stages passed for the combined tree."
-                                            if validation_steps else
-                                            "Clean Git three-way merge; this process has no configured verification/review stages. No additional analysis was run.")
-                cancellation_checkpoint()
-                await app.git.publish_ref(f"refs/agilecode/integrations/{identity}", candidate)
-                await app.store.update("integrations", identity, candidate_oid=candidate, tree=tree,
-                                       state="awaiting_review", report=encode(report), updated=now())
-                app.events.emit(Event("IntegrationReady", ticket["id"], run["id"], data={"integration_id":identity,"candidate_oid":candidate,"target_oid":target_oid,"auto":bool(auto)}))
+                    report["strategy"] = ("fast_forward" if (await app.git.run(
+                        "merge-base", "--is-ancestor", target_oid, run["final_oid"], check=False)).code == 0 else "merge")
+                    try:
+                        await self._merge(record, run["final_oid"], report)
+                    finally:
+                        await app.store.update("integrations", identity, report=encode(report), updated=now())
+                    record = await self._ready(record, report)
+                else:
+                    await app.store.update("integrations", identity, state="awaiting_review", auto=int(auto), updated=now())
+                    record = await app.store.get("integrations", identity)
+                app.events.emit(Event("IntegrationReady", ticket["id"], run["id"],
+                    data={"integration_id":identity,"candidate_oid":record["candidate_oid"],"target_oid":record["target_oid"],"auto":bool(auto)}))
                 if auto:
-                    return await self.apply(identity, candidate, target_oid, automatic=True, _owner=_owner)
-                return await app.store.get("integrations", identity)
+                    return await self.apply(identity, record["candidate_oid"], record["target_oid"], automatic=True, _owner=_owner)
+                return record
             except asyncio.CancelledError:
-                await self._record_preparation_failure(identity, report,
-                    'Integration preparation interrupted; retained candidate files require review.')
+                await self._record_preparation_failure(identity, report, "Integration interrupted; retained work is available for retry.")
                 raise
             except Exception as exc:
-                current = await self._record_preparation_failure(identity, report, str(exc))
-                if current['state'] != 'integrated':
-                    app.events.emit(Event("IntegrationBlocked", ticket["id"], run["id"], data={"integration_id":identity,"error":str(exc)}))
-                return current
-            finally:
-                runtime = self.runtimes.pop(identity, None)
-                if runtime:
-                    await settle(runtime.shell.close()); await settle(runtime.mcp.close())
+                # Application may have refreshed the candidate against a newer target.
+                current = await app.store.get("integrations", identity)
+                if current["report"] != "{}":
+                    report = decode(current["report"], {})
+                return await self._blocked(current, report, str(exc))
+
+    async def _blocked(self, record, report, error):
+        current = await self._record_preparation_failure(record["id"], report, error)
+        if current["state"] != "integrated":
+            await self.app.store.update("runs", record["run_id"], error=error, updated=now())
+            self.app.events.emit(Event("IntegrationBlocked", record["ticket_id"], record["run_id"],
+                data={"integration_id":record["id"],"error":error,"conflicts":list(report.get("conflicts", {}))}))
+        return current
+
+    async def _conflict_record(self, ticket_id):
+        ticket = await self.app.find_ticket(ticket_id)
+        run = await self.app.selected_run(ticket["id"])
+        if not run:
+            raise AgileCodeError("Ticket has no execution.")
+        record = await self.app.store.one(
+            "SELECT * FROM integrations WHERE run_id=? ORDER BY created DESC LIMIT 1", (run["id"],))
+        if not record:
+            raise AgileCodeError(run.get("error") or "Ticket has no integration attempt. Use retry_integration.")
+        return ticket, record
+
+    async def get_merge_conflicts(self, ticket_id, path=None):
+        ticket, record = await self._conflict_record(ticket_id)
+        work = Path(record["workspace"])
+        conflicts = await self._conflicts(work) if await self._pending_merge(work) else {}
+        result = {"ticket":ticket["key"],"error":record.get("error"),"conflicts":list(conflicts)}
+        if path is not None:
+            if path not in conflicts:
+                raise AgileCodeError("Path is not an unresolved merge conflict: " + path)
+            if not self.app.git.eligible(path, tracked=True):
+                raise AgileCodeError("Protected project path cannot be read or resolved by the PM: " + path)
+            versions = {}
+            for stage, entry in conflicts[path].items():
+                side = {"1":"base","2":"ours","3":"theirs"}[stage]
+                if entry["mode"] == "160000":
+                    versions[side] = {"submodule":entry["oid"]}
+                    continue
+                data = (await self.app.git.run("cat-file", "blob", entry["oid"])).stdout
+                try:
+                    content = data.decode("utf-8")
+                    if "\0" in content:
+                        raise UnicodeError("binary")
+                    versions[side] = {"content":content}
+                except UnicodeError:
+                    versions[side] = {"binary":True,"bytes":len(data)}
+            result["path"] = path
+            result["versions"] = versions
+            result["note"] = "ours and theirs are Git index stages for this merge; inspect the contents before choosing."
+        return result
+
+    async def resolve_merge_conflicts(self, ticket_id, path, resolution, content=None):
+        app = self.app
+        ticket = await app.find_ticket(ticket_id)
+        owner = "integration:" + uid()
+        async with app.coordinator.activity(ticket["id"], owner, "integration",
+                check=lambda:app.require_eligible(ticket["id"], "integration")):
+            async with self.prepare_locks.setdefault(ticket["id"], asyncio.Lock()):
+                _, record = await self._conflict_record(ticket["id"])
+                work = Path(record["workspace"])
+                if not await self._pending_merge(work):
+                    raise AgileCodeError("No pending merge. Use retry_integration.")
+                conflicts = await self._conflicts(work)
+                if path not in conflicts:
+                    raise AgileCodeError("Path is not an unresolved merge conflict: " + path)
+                if not app.git.eligible(path, tracked=True):
+                    raise AgileCodeError("Protected project path cannot be resolved by the PM: " + path)
+                file = work / path
+                if not file.parent.resolve().is_relative_to(work.resolve()):
+                    raise AgileCodeError("Conflict path points outside the merge worktree: " + path)
+                args = ("--literal-pathspecs",)
+                stage = {"ours":"2","theirs":"3"}.get(resolution)
+                if resolution == "delete" or (stage and stage not in conflicts[path]):
+                    await app.git.run(*args, "rm", "-f", "--", path, cwd=work)
+                elif stage:
+                    await app.git.run(*args, "checkout", "--" + resolution, "--", path, cwd=work)
+                    await app.git.run(*args, "add", "--", path, cwd=work)
+                elif resolution == "content":
+                    if content is None:
+                        raise AgileCodeError("Provide the resolved file content.")
+                    if file.is_symlink() or (file.exists() and not file.is_file()):
+                        raise AgileCodeError("Use ours, theirs, or delete for a non-regular file.")
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text(content, encoding="utf-8")
+                    await app.git.run(*args, "add", "--", path, cwd=work)
+                else:
+                    raise AgileCodeError("Resolution must be ours, theirs, delete, or content.")
+                remaining = await self._conflicts(work)
+                report = decode(record["report"], {})
+                report["conflicts"] = remaining
+                await app.store.update("integrations", record["id"], report=encode(report), updated=now())
+                return {"ticket":ticket["key"],"resolved":path,"remaining":list(remaining),
+                        "next":"Resolve remaining paths." if remaining else "Use retry_integration to commit the resolution and integrate."}
 
     async def _record_preparation_failure(self, identity, report, error):
         # Application owns the Git outcome. An interrupted prepare waiter cannot
@@ -230,24 +292,6 @@ class MergeCoordinator:
         await self.app.store.transaction(record)
         return await self.app.store.get('integrations', identity)
 
-    async def _stage(self, record, run, team, process, step, runtime, context, report):
-        app = self.app
-        attempt, ctx, _ = await app.processor.new_attempt(run, team, process, step,
-            phase=f"integration:{record['id']}", extra=context, workspace=runtime.workspace.root)
-        ctx.extra["_runtime"] = runtime
-        try:
-            result = await app.processor.execute_step(step, ctx)
-            await app.processor._gate(ctx, step, runtime, result)
-            fingerprint = await app.git.snapshot_tree(runtime.workspace.root)
-            await app.store.update("attempts", attempt["id"], status="completed", result=result.model_dump_json(), fingerprint=fingerprint, finished=now())
-            report["validation_attempts"].append(attempt["id"])
-            await app.store.update("integrations", record["id"], report=encode(report))
-            if result.status != ResultStatus.PASS:
-                raise NeedsReview(f"{step.name}: {result.summary}. Inspect the candidate and rebuild after correcting the underlying issue.")
-        except BaseException:
-            await app.store.execute("UPDATE attempts SET status='interrupted' WHERE id=? AND status IN ('running','waiting')", (attempt["id"],))
-            raise
-
     async def apply(self, identity: str, expected_candidate: str, expected_target: str, *, automatic=False, _owner=None) -> dict:
         app = self.app
         record = await app.store.get('integrations',identity)
@@ -258,11 +302,11 @@ class MergeCoordinator:
             return await self._apply_owned(identity,expected_candidate,expected_target,automatic=automatic,owner=owner)
         async with app.coordinator.activity(record['ticket_id'],owner,'integration',
                 check=lambda:app.require_eligible(record['ticket_id'],'integration')):
-            result = await self._apply_owned(identity,expected_candidate,expected_target,automatic=automatic,owner=owner)
-        token = current_cancellation()
-        if result['state'] == 'integrated' and not (token and token.cancelled):
-            await self._complete_board(result)
-        return result
+            try:
+                return await self._apply_owned(identity,expected_candidate,expected_target,automatic=automatic,owner=owner)
+            except Exception as exc:
+                current = await app.store.get("integrations", identity)
+                return await self._blocked(current, decode(current["report"], {}), str(exc))
 
     async def _apply_owned(self, identity, expected_candidate, expected_target, *, automatic=False, owner):
         app = self.app
@@ -295,18 +339,32 @@ class MergeCoordinator:
             ticket = await app.find_ticket(record["ticket_id"])
             if automatic and not permits_automatic_integration(ticket, app.config.settings):
                 return record
-            if record["state"] != "awaiting_review" or record["candidate_oid"] != expected_candidate or record["target_oid"] != expected_target:
-                raise Conflict("This approval does not match an available candidate.")
             if await app.git.branch() != record["target_branch"]:
-                raise Conflict("The original checkout is on another branch. AgileCode will not switch it for you.")
-            if await app.git.head() != expected_target or await self._target(record["target_branch"]) != expected_target:
-                await app.store.update("integrations", identity, state="stale", error="Target advanced; rebuild and revalidate this integration.")
-                raise Conflict("Target changed since this candidate was created. Rebuild the candidate.")
-            if await app.git.dirty():
-                raise Conflict("The original checkout contains uncommitted changes. Commit or resolve them before integration.")
-            work = Path(record["workspace"])
-            if await app.git.head(work) != expected_candidate or await app.git.snapshot_tree(work) != record["tree"]:
-                raise Conflict("Candidate changed after verification. Rebuild rather than approving stale contents.")
+                raise Conflict("The original checkout is on another branch. Check out " + record["target_branch"] + " before retrying.")
+            target = await self._target(record["target_branch"])
+            if (await app.git.run("merge-base", "--is-ancestor", record["ticket_oid"], target, check=False)).code == 0:
+                await app.store.update("integrations", identity, candidate_oid=target, target_oid=target, updated=now())
+                record = await app.store.get("integrations", identity)
+                await self._mark_integrated(record, "integrate:" + identity)
+                return await app.store.get("integrations", identity)
+            expected_candidate = record["candidate_oid"]
+            expected_target = target
+            if not expected_candidate:
+                raise Conflict("No committed merge candidate. Use retry_integration after resolving the Git error.")
+            if record["target_oid"] != target:
+                # Other tickets may have merged since preparation. Merge the new
+                # target into the candidate, keeping any PM conflict resolutions.
+                work = Path(record["workspace"])
+                report = decode(record["report"], {})
+                report["target_oid"] = target
+                report["strategy"] = "merge"
+                await app.store.update("integrations", identity, target_oid=target, updated=now())
+                try:
+                    await self._merge(record, target, report)
+                finally:
+                    await app.store.update("integrations", identity, report=encode(report), updated=now())
+                record = await self._ready(record, report)
+                expected_candidate = record["candidate_oid"]
             operation_id = "integrate:" + identity
             async with policy_lock(app.store):
                 # Recheck after awaited Git validation, ordered with both config
@@ -332,50 +390,56 @@ class MergeCoordinator:
                     await app.store.update("operations", operation_id, status="cancelled",
                         result=encode({"effect":"not_applied"}), updated=now())
                     raise
-                apply_task = asyncio.create_task(app.git.run("merge", "--ff-only", expected_candidate))
+                apply_task = asyncio.create_task(app.git.run("merge", "--ff-only", "--no-overwrite-ignore", expected_candidate, check=False))
             try:
-                await settle(apply_task)
-                if await app.git.head() != expected_candidate:
-                    raise Conflict("Target did not reach the expected candidate; inspect Git before retrying.")
+                merged = await settle(apply_task)
+                if merged.code:
+                    output = (merged.stdout + b"\n" + merged.stderr).decode(errors="replace").strip()
+                    await app.store.update("integrations", identity, state="blocked", error=output, updated=now())
+                    await app.store.update("operations", operation_id, status="failed", result=encode({"error":output}), updated=now())
+                    return await self._blocked(record, decode(record["report"], {}), "Git merge failed: " + output)
                 await self._mark_integrated(record, operation_id)
                 task = asyncio.current_task()
                 self._finishing_tasks.add(task)
                 task.add_done_callback(self._finishing_tasks.discard)
             except BaseException:
-                await app.store.update("integrations", identity, state="uncertain", error="Apply outcome needs reconciliation. Do not blindly repeat integration.", updated=now())
+                await app.store.update("integrations", identity, state="uncertain", error="Git application interrupted; retry or recover from Git history.", updated=now())
                 raise
         # Optional destructive cleanup can wait after a correction. The target
         # and durable receipt above are the minimal consistency obligation.
         token = current_cancellation()
         if token is None or not token.cancelled:
-            await self.cleanup(identity, _owned=True)
+            try:
+                await self.cleanup(identity, _owned=True)
+            except Exception as exc:
+                await app.store.activity("CleanupFailed", {"error":str(exc)}, record["ticket_id"])
         return await app.store.get("integrations", identity)
 
     async def _mark_integrated(self, record, operation_id):
+        # Integration and Done are one outcome, not separate approval steps.
         def finish(c):
-            c.execute("UPDATE integrations SET state='integrated',error=NULL,updated=? WHERE id=?", (now(),record["id"]))
-            c.execute("UPDATE runs SET state='integrated',updated=? WHERE id=?", (now(),record["run_id"]))
-            c.execute("UPDATE operations SET status='completed',result=?,updated=? WHERE id=?", (encode({"candidate":record["candidate_oid"]}),now(),operation_id))
-            origin = decode(record['report'],{}).get('completion_origin')
-            if origin:
-                c.execute("INSERT INTO operations(id,kind,owner_id,data,status,created,updated) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
-                          ('integration-board:'+record['id'],'integration_completion',record['id'],encode({'origin':origin}),'pending',now(),now()))
+            timestamp = now()
+            c.execute("UPDATE integrations SET state='integrated',error=NULL,updated=? WHERE id=?", (timestamp,record["id"]))
+            c.execute("UPDATE runs SET state='integrated',error=NULL,updated=? WHERE id=?", (timestamp,record["run_id"]))
+            c.execute("UPDATE tickets SET state='Done',revision=revision+1,board_transition_id=?,updated=? "
+                      "WHERE id=? AND selected_run_id=? AND state<>'Done'",
+                      ('integration-complete:'+record['id'],timestamp,record['ticket_id'],record['run_id']))
+            c.execute("UPDATE operations SET status='completed',result=?,updated=? WHERE id=?", (encode({"candidate":record["candidate_oid"]}),timestamp,operation_id))
         await self.app.store.transaction(finish)
         self.app.events.emit(Event("TicketIntegrated",record["ticket_id"],record["run_id"],data={"candidate":record["candidate_oid"]}))
+        self.app.events.emit(Event("TicketChanged",record["ticket_id"],record["run_id"],data={"redundant_pm_notice":True}))
 
     async def _complete_board(self, record):
-        origin = decode(record['report'],{}).get('completion_origin')
-        if origin:
-            try:
-                result = await self.app.move_ticket(record['ticket_id'],'Done',completion_origin=origin,
-                    request_id='integration-complete:'+record['id'],activate=False)
-                await self.app.store.activity('IntegrationBoardCompletion',result['movement'],record['ticket_id'])
-                await self.app.store.execute("UPDATE operations SET status='completed',result=?,updated=? WHERE id=?",
-                    (encode(result['movement']),now(),'integration-board:'+record['id']))
-            except Conflict as exc:
-                # A concurrent manual movement owns the next board transition.
-                # The successful Git outcome remains authoritative and visible.
-                await self.app.store.activity('IntegrationBoardCompletionDeferred',{'integration_id':record['id'],'reason':str(exc)},record['ticket_id'])
+        # Older versions deferred the board movement. Finish only existing
+        # pending continuations; new integrations already update Done atomically.
+        origin = decode(record["report"], {}).get("completion_origin") or {}
+        def finish(c):
+            c.execute("UPDATE tickets SET state='Done',revision=revision+1,board_transition_id=?,updated=? "
+                      "WHERE id=? AND selected_run_id=? AND state='In Progress' AND board_transition_id=?",
+                      ('integration-complete:'+record['id'],now(),record['ticket_id'],record['run_id'],origin.get('transition_id','')))
+            c.execute("UPDATE operations SET status='completed',updated=? WHERE id=?",
+                      (now(),'integration-board:'+record['id']))
+        await self.app.store.transaction(finish)
 
     async def cleanup(self, identity: str, *, _owned=False) -> dict:
         if _owned:
@@ -436,9 +500,9 @@ class MergeCoordinator:
         for record in await app.store.query("SELECT * FROM integrations WHERE state IN ('applying','uncertain')"):
             if record['ticket_id'] in app.coordinator.blocked_tickets:
                 continue
-            if await self._target(record["target_branch"]) == record["candidate_oid"]:
+            target = await self._target(record["target_branch"])
+            if record["candidate_oid"] and (await app.git.run("merge-base", "--is-ancestor", record["candidate_oid"], target, check=False)).code == 0:
                 await self._mark_integrated(record,"integrate:"+record["id"])
-                await self._complete_board(record)
             else:
                 await app.store.update("integrations",record["id"],state="blocked",error="Interrupted apply did not leave the recorded target OID. Inspect Git and rebuild deliberately.")
         for record in await app.store.query("SELECT * FROM integrations WHERE state='preparing'"):

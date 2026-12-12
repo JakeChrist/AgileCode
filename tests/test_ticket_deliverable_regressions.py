@@ -63,7 +63,7 @@ async def producer(app, *, integrate=True):
 
 
 @pytest.mark.asyncio
-async def test_manual_done_without_any_output_does_not_satisfy_prerequisite(repository, tmp_path):
+async def test_manual_done_without_output_satisfies_prerequisite(repository, tmp_path):
     app, client = await open_app(repository, tmp_path)
     try:
         source = await app.create_ticket("Unperformed prerequisite", "Produce a necessary output.")
@@ -71,16 +71,15 @@ async def test_manual_done_without_any_output_does_not_satisfy_prerequisite(repo
         target = await app.create_ticket("Dependent", "__hold_consumer__")
         await app.add_dependency(target["id"], source["id"])
         await app.move_ticket(target["id"], "Ready")
-        with pytest.raises(AgileCodeError):
-            await app.start_ticket(target["id"])
-        assert not client.consumer_requests
-        assert await app.selected_run(target["id"]) is None
+        await app.start_ticket(target["id"])
+        await asyncio.wait_for(client.consumer_started.wait(), 5)
+        assert client.consumer_requests
     finally:
         await app.close()
 
 
 @pytest.mark.asyncio
-async def test_manual_done_commit_without_integration_does_not_satisfy_prerequisite(repository, tmp_path):
+async def test_manual_done_is_authoritative_even_without_integration_receipt(repository, tmp_path):
     app, client = await open_app(repository, tmp_path)
     try:
         source, source_run = await producer(app, integrate=False)
@@ -88,9 +87,9 @@ async def test_manual_done_commit_without_integration_does_not_satisfy_prerequis
         target = await app.create_ticket("Dependent", "__hold_consumer__")
         await app.add_dependency(target["id"], source["id"])
         await app.move_ticket(target["id"], "Ready")
-        with pytest.raises(AgileCodeError):
-            await app.start_ticket(target["id"])
-        assert not client.consumer_requests
+        await app.start_ticket(target["id"])
+        await asyncio.wait_for(client.consumer_started.wait(), 5)
+        assert client.consumer_requests
         assert git(repository, "rev-parse", "HEAD") == source_run["base_oid"]
         assert (repository / "app.py").read_text().endswith("return 1\n")
     finally:

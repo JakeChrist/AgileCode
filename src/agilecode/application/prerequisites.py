@@ -1,13 +1,8 @@
-"""Committed prerequisite admission for the canonical ticket launch operation.
-
-Board labels alone do not transfer files. Inputs must have reached the ordinary
-integration target; stale consumer worktrees are advanced without discarding
-local work. The normal checkpoint/operation owners retain recovery evidence.
-"""
+"""Done dependencies and synchronization of retained consumer worktrees."""
 from pathlib import Path
 
 from agilecode.adapters.store import decode, encode
-from agilecode.core.types import Conflict, Team, now, uid
+from agilecode.core.types import AgileCodeError, Conflict, Team, now, uid
 from .cancellation import cancellation_checkpoint
 from .coordination import settle
 from .process_operations import ensure_commit_stage
@@ -27,30 +22,34 @@ async def prerequisite_inputs(app, ticket_id, branch):
         label = f"Dependency {ticket['key']}"
         if ticket['state'] != 'Done':
             raise Conflict(f"{label} is incomplete. Complete and integrate it before starting this ticket.")
+        # Done is the sole dependency criterion. Commit/file information is
+        # useful context, not a second permission check or integration receipt.
         run = await app.queries.selected_run(ticket['id'])
-        if not run or not run['final_oid'] or run['state'] != 'integrated':
-            raise Conflict(f"{label} has no integrated committed deliverable. A Done label or legacy conversation-only result cannot satisfy a prerequisite; complete its normal commit and integration first.")
-        integration = await app.store.one(
-            "SELECT * FROM integrations WHERE run_id=? AND state='integrated' AND ticket_oid=? ORDER BY updated DESC,id DESC LIMIT 1",
-            (run['id'], run['final_oid']))
-        if not integration or integration['target_branch'] != branch:
-            raise Conflict(f"{label} was not integrated into target branch {branch}.")
-        for oid in (run['final_oid'], integration['candidate_oid']):
-            if not oid or (await app.git.run('merge-base', '--is-ancestor', oid, target, check=False)).code:
-                raise Conflict(f"{label}'s integrated commit is not present on target branch {branch}. Restore the required committed inputs before starting.")
-        paths = await app.git.changed_files(run['base_oid'], run['final_oid'])
-        if not paths:
-            raise Conflict(f"{label} has no committed file deliverables.")
-        entries = await app.git.tree_entries(integration['candidate_oid'])
-        files = [path for path in paths if path in entries]
-        target_entries = await app.git.tree_entries(target)
-        missing = [path for path in files if path not in target_entries]
+        commit = run['final_oid'] if run else None
+        integrated = None
+        files, missing, deleted = [], [], []
+        note = 'Dependency marked Done; use its description and current repository contents.'
+        if commit:
+            try:
+                if (await app.git.run('merge-base', '--is-ancestor', commit, target, check=False)).code == 0:
+                    integrated = commit
+                    paths = await app.git.changed_files(run['base_oid'], commit)
+                    entries = await app.git.tree_entries(commit)
+                    target_entries = await app.git.tree_entries(target)
+                    files = [path for path in paths if path in entries]
+                    missing = [path for path in files if path not in target_entries]
+                    deleted = [path for path in paths if path not in entries]
+                    note = ('Some changed files have since been renamed or removed. Inspect the recorded commit for the original output.'
+                            if missing else 'Read these committed files in the current worktree.')
+                else:
+                    note = 'Dependency was marked Done manually; its recorded commit is not on this target.'
+            except AgileCodeError as exc:
+                note = 'Optional prerequisite file information unavailable: ' + str(exc)
         inputs.append({'id': ticket['id'], 'key': ticket['key'], 'title': ticket['title'],
-                       'description': ticket['description'], 'run_id': run['id'],
-                       'commit': run['final_oid'], 'integration_commit': integration['candidate_oid'],
-                       'files': files, 'current_files': [path for path in files if path in target_entries],
-                       'missing_files': missing, 'deleted_files': [path for path in paths if path not in entries],
-                       'reference_note': ('Some changed files have since been renamed or removed. Inspect their recorded integration commit for the original output.' if missing else 'Read these committed files in the current worktree; inspect the recorded commits for earlier versions.')})
+                       'description': ticket['description'], 'run_id': run['id'] if run else None,
+                       'commit': commit, 'integration_commit': integrated,
+                       'files': files, 'current_files': [path for path in files if path not in missing],
+                       'missing_files': missing, 'deleted_files': deleted, 'reference_note': note})
     return target, inputs
 
 
@@ -104,7 +103,7 @@ async def prepare_launch(app, run, owner):
     if inputs == previous:
         contained = True
         for item in inputs:
-            if (await app.git.run('merge-base', '--is-ancestor',
+            if item['integration_commit'] and (await app.git.run('merge-base', '--is-ancestor',
                                   item['integration_commit'], current,
                                   cwd=cwd, check=False)).code:
                 contained = False
@@ -132,7 +131,7 @@ async def prepare_launch(app, run, owner):
     try:
         if (await app.git.run('merge-base', '--is-ancestor', target, current,
                               cwd=cwd, check=False)).code:
-            merged = await app.git.run('merge', '--no-ff', '--no-edit',
+            merged = await app.git.run('merge', '--no-ff', '--no-edit', '--no-overwrite-ignore',
                                        target, cwd=cwd, check=False)
             if merged.code:
                 if (await app.git.run('rev-parse', '-q', '--verify', 'MERGE_HEAD',
