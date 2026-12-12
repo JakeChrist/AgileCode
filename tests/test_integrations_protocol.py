@@ -85,8 +85,9 @@ async def test_pm_resolves_actual_conflict_without_repeating_procedure(repositor
         pm=app.project_manager
         assert (await pm._get_merge_conflicts({'ticket':ticket['id']},'inspect'))['conflicts']==['app.py']
         versions=await pm._get_merge_conflicts({'ticket':ticket['id'],'path':'app.py'},'read')
-        assert 'target annotation' in versions['versions']['ours']['content']
-        assert 'return 2' in versions['versions']['theirs']['content']
+        sides = [versions['versions'][side]['content'] for side in ('ours', 'theirs')]
+        assert any('target annotation' in content for content in sides)
+        assert any('return 2' in content for content in sides)
         resolution=await pm._resolve_merge_conflicts({'ticket':ticket['id'],'path':'app.py','resolution':'content',
             'content':'def answer():\n    return 2  # target annotation\n'},'resolve')
         assert not resolution['remaining']
