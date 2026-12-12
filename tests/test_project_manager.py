@@ -373,8 +373,6 @@ async def test_pm_receives_exact_integration_error_and_has_resolution_tools(repo
         pm = app.project_manager
         assert {"get_merge_conflicts","resolve_merge_conflicts","retry_integration"} <= set(pm._tool_manager().tools)
         ticket = await app.create_ticket("Unintegrated work", "Do not mark this Done.")
-        with pytest.raises(AgileCodeError, match="Integration moves the ticket to Done"):
-            await pm._move_ticket({"ticket":ticket["id"],"state":"Done"},"premature-done")
         await pm.save_settings({"mode":"fully_automated"})
         await pm.resume()
         for field in ("error","message"):
@@ -387,6 +385,50 @@ async def test_pm_receives_exact_integration_error_and_has_resolution_tools(repo
                     break
                 await asyncio.sleep(0.01)
         assert (await app.find_ticket(ticket["id"]))["state"] != "Done"
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
+async def test_pm_can_override_stale_completion_status_and_release_dependency(repository, tmp_path):
+    from agilecode.core.types import Settings
+    from agilecode.application.prerequisites import prerequisite_inputs
+
+    app = Application(repository, tmp_path / "global", client=ProjectManagerClient())
+    await app.open(initialize=True)
+    try:
+        await app.config.save(Settings(autonomy="full", merge_on_completion=False))
+        ticket = await app.create_ticket("Change answer", "Implement and verify it.", merge_auto=False)
+        await app.move_ticket(ticket["id"], "Ready")
+        started = await app.start_ticket(ticket["id"])
+        finished = await app.wait_for_run(started["id"])
+        assert finished["state"] == "completed"
+        assert finished["final_oid"]
+        await app.prepare_integration(ticket["id"])
+
+        # Git integration succeeds outside the platform, leaving stale bookkeeping.
+        await app.git.run("merge", "--ff-only", finished["final_oid"])
+        assert (await app.selected_run(ticket["id"]))["state"] == "completed"
+        assert (await app.find_ticket(ticket["id"]))["state"] == "In Progress"
+        dependent = await app.create_ticket("Dependent", "Use the integrated work.")
+        await app.add_dependency(dependent["id"], ticket["id"])
+
+        tool = app.project_manager._tool_manager().tools["move_ticket"]
+        args = tool.validate(json.dumps({"ticket": ticket["id"], "state": "Done"}))
+        moved = await tool.execute(args, "pm-override-stale-completion")
+        assert moved["state"] == "Done"
+        assert (await app.find_ticket(ticket["id"]))["state"] == "Done"
+        # A board override does not fabricate execution or Git integration records.
+        assert (await app.selected_run(ticket["id"]))["state"] == "completed"
+        assert await app.git.head() == finished["final_oid"]
+        _, inputs = await prerequisite_inputs(app.execution_ops, dependent["id"], finished["base_branch"])
+        assert [item["id"] for item in inputs] == [ticket["id"]]
+
+        # The explicit override is also available without an execution record.
+        other = await app.create_ticket("Board-only work", "Completed outside the platform.")
+        moved = await tool.execute(tool.validate(json.dumps({"ticket": other["id"], "state": "Done"})),
+                                   "pm-override-board-only")
+        assert moved["state"] == "Done"
     finally:
         await app.close()
 
