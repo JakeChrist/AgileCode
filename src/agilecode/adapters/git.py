@@ -288,12 +288,9 @@ class GitRepository:
         """Return the ticket branch and worktree to the recorded prior step commit."""
         await self.verify_worktree(cwd, branch)
         await self.run("reset", "--hard", target, cwd=cwd)
-        # Remove untracked source created by rejected steps. Keep ignored and
-        # protected local files, which were never part of step commits.
-        args = ["clean", "-fd"]
-        for protected in sorted(EXCLUDED_DIRS | SENSITIVE_NAMES | {".env.*"}):
-            args.extend(["-e", protected])
-        await self.run(*args, cwd=cwd)
+        # A revert restores only the recorded Git commit, without preserving
+        # untracked or ignored files from the discarded work.
+        await self.run("clean", "-ffdx", cwd=cwd)
         return await self.head(cwd)
 
     async def final_commit(self, cwd: Path, branch: str, expected_head: str,

@@ -453,6 +453,8 @@ class ProcessRunner:
                     target_oid = decode(target_attempt["context"]).get("start_oid")
                     if not target_oid:
                         raise Conflict("The correction target has no recorded starting commit.")
+                    # Discard the shell before removing its worktree environment.
+                    await runtime.shell.close()
                     await self.git.reset_to_commit(runtime.workspace.root, run["branch"], target_oid)
                     await self.checkpoints.prune(run)
                     for item in process.steps[next_index:]:

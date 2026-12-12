@@ -747,6 +747,13 @@ class ExecutionOperations:
 
     async def _boundary(self, runtime: Runtime):
         await runtime.control.check()
+        if (runtime.shell.shell.process is None or runtime.shell.shell.process.returncode is not None
+                or runtime.prepared_shell_generation != runtime.shell.shell.generation):
+            from agilecode.adapters.environment import WorktreeEnvironment
+            run = await self.store.get("runs", runtime.run_id)
+            runtime.environment = await WorktreeEnvironment(runtime.shell, self.config.settings).prepare()
+            runtime.prepared_shell_generation = runtime.shell.shell.generation
+            await self.store.activity("ShellCreated", {"run_id": runtime.run_id, "environment": runtime.environment}, run["ticket_id"])
 
 
     async def _run(self, runtime: Runtime):
@@ -754,14 +761,6 @@ class ExecutionOperations:
         generation_stopped = False
         interrupted_notice = False
         try:
-            run = await self.store.get("runs",run_id)
-            if (runtime.shell.shell.process is None or runtime.shell.shell.process.returncode is not None
-                    or runtime.prepared_shell_generation != runtime.shell.shell.generation):
-                await runtime.control.check()
-                from agilecode.adapters.environment import WorktreeEnvironment
-                runtime.environment = await WorktreeEnvironment(runtime.shell, self.config.settings).prepare()
-                runtime.prepared_shell_generation = runtime.shell.shell.generation
-                await self.store.activity("ShellCreated", {"run_id": run_id, "environment": runtime.environment}, run["ticket_id"])
             # Model-generation recovery is owned by the shared conversation
             # engine. No independent ticket-level or unlimited retry loop.
             await self.processor.run(runtime)

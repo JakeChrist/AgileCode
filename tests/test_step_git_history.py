@@ -57,6 +57,46 @@ async def test_git_reset_handles_file_directory_transition(repository):
 
 
 @pytest.mark.asyncio
+async def test_reset_restores_only_committed_files_in_ticket_worktree(repository, tmp_path):
+    from conftest import git as run_git
+
+    git = GitRepository(repository)
+    base = await git.head(repository)
+    work = tmp_path / "ticket"
+    branch = "ticket-clean-reset"
+    await git.add_worktree(work, branch, base)
+    (repository / "local.txt").write_text("keep main checkout")
+    (work / "app.py").write_text("rejected tracked edit")
+    (work / "staged.txt").write_text("rejected staged addition")
+    run_git(work, "add", "staged.txt")
+    leftovers = (
+        "ordinary.txt", "build/result.bin", ".venv/pyvenv.cfg",
+        "__pycache__/app.pyc", ".agilecode/step-outputs/old.txt",
+        ".env", "arbitrary-ignored/data",
+    )
+    (repository / ".git" / "info" / "exclude").write_text("arbitrary-ignored/\n")
+    for name in leftovers:
+        path = work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("discard")
+    nested = work / "nested-repository"
+    nested.mkdir()
+    run_git(nested, "init")
+    (nested / "data").write_text("discard")
+
+    assert await git.reset_to_commit(work, branch, base) == base
+    assert (work / "app.py").read_bytes() == (repository / "app.py").read_bytes()
+    assert not (work / "staged.txt").exists()
+    assert all(not (work / name).exists() for name in leftovers)
+    assert not nested.exists()
+    assert not await git.dirty(work)
+    assert not run_git(work, "clean", "-nffdx")
+    assert await git.branch(work) == branch
+    assert await git.head(repository) == base
+    assert (repository / "local.txt").read_text() == "keep main checkout"
+
+
+@pytest.mark.asyncio
 async def test_reset_to_previous_step_after_diverging_corrections(repository):
     git = GitRepository(repository)
     branch = await git.branch(repository)

@@ -91,3 +91,61 @@ async def test_configured_correction_limit_allows_that_many_correction_attempts(
         assert len([a for a in attempts if a["step_id"]=="review"])==2
     finally:
         await app.close()
+
+
+@pytest.mark.asyncio
+async def test_correction_recreates_required_environment_after_clean_reset(repository, tmp_path, monkeypatch):
+    import sys
+
+    from agilecode.adapters.environment import WorktreeEnvironment
+
+    class CheckCorrectionClient(ScriptClient):
+        def __init__(self):
+            super().__init__(review_correction=True)
+            self.worktree_ready = asyncio.Event()
+            self.worktree = None
+            self.checked_retry = False
+
+        async def stream(self, profile, messages, tools, on_delta):
+            await self.worktree_ready.wait()
+            system = messages[0]["content"]
+            if "(review)" in system and not self.review_failed:
+                (self.worktree / ".venv" / "rejected-marker").write_text("discard")
+                build = self.worktree / "build"
+                build.mkdir(exist_ok=True)
+                (build / "rejected-marker").write_text("discard")
+            if "(implement)" in system and self.review_failed:
+                assert not (self.worktree / "build").exists()
+                assert not (self.worktree / ".venv" / "rejected-marker").exists()
+                assert (self.worktree / ".venv" / "bin" / "python").exists()
+                self.checked_retry = True
+            return await super().stream(profile, messages, tools, on_delta)
+
+    client = CheckCorrectionClient()
+    app = Application(repository, tmp_path / "global", client=client)
+    prepared = []
+    original_prepare = WorktreeEnvironment.prepare
+
+    async def count_prepare(environment):
+        result = await original_prepare(environment)
+        prepared.append(result)
+        return result
+
+    monkeypatch.setattr(WorktreeEnvironment, "prepare", count_prepare)
+    await app.open(initialize=True)
+    try:
+        await app.config.save(Settings(autonomy="full", python_environment="venv",
+                                       python_interpreter=sys._base_executable))
+        ticket = await app.create_ticket("Clean correction", "Return two")
+        await app.move_ticket(ticket["id"], "Ready")
+        run = await app.start_ticket(ticket["id"])
+        client.worktree = Path(run["workspace"])
+        client.worktree_ready.set()
+        result = await asyncio.wait_for(app.wait_for_run(run["id"]), 60)
+        assert result["state"] == "completed", result
+        assert client.checked_retry
+        assert len(prepared) == 2
+        assert all(item["managed"] and item["status"] == "ready" for item in prepared)
+    finally:
+        client.worktree_ready.set()
+        await app.close()
