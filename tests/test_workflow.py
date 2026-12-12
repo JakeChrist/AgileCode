@@ -149,3 +149,69 @@ async def test_correction_recreates_required_environment_after_clean_reset(repos
     finally:
         client.worktree_ready.set()
         await app.close()
+
+
+@pytest.mark.asyncio
+async def test_git_committer_can_clean_and_retry_final_commit(repository, tmp_path):
+    class CleanupClient(ScriptClient):
+        def __init__(self):
+            super().__init__()
+            self.worktree_ready = asyncio.Event()
+            self.worktree = None
+            self.created_debris = False
+            self.saw_blocking_path = False
+
+        async def stream(self, profile, messages, tools, on_delta):
+            await self.worktree_ready.wait()
+            if "(commit)" in messages[0]["content"] and not self.created_debris:
+                build = self.worktree / "build"
+                build.mkdir(exist_ok=True)
+                (build / "leftover.tmp").write_text("discard")
+                self.created_debris = True
+            return await super().stream(profile, messages, tools, on_delta)
+
+        def action(self, messages):
+            if "(commit)" not in messages[0]["content"]:
+                return super().action(messages)
+            results = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+            if not results:
+                return "final_commit", {"message": "Complete reviewed work"}
+            last = results[-1]
+            if last["status"] == "error":
+                assert last["error"]["code"] == "stale_state", last
+                assert "build/leftover.tmp" in last["error"]["message"], last
+                self.saw_blocking_path = True
+                return "git_command", {"command": "git clean -nd -- build/"}
+            assert last["status"] == "ok", last
+            if len(results) == 2:
+                assert last["data"]["exit_code"] == 0, last
+                assert "build/" in last["data"]["output"], last
+                return "git_command", {"command": "git clean -fd -- build/"}
+            if len(results) == 3:
+                assert last["data"]["exit_code"] == 0, last
+                assert not (self.worktree / "build").exists()
+                return "final_commit", {"message": "Complete reviewed work"}
+            assert len(results) == 4 and last["data"]["commit"]
+            return "finish_step", {"status": "PASS", "summary": "Committed", "output": "Cleaned unwanted untracked files and committed reviewed work."}
+
+    client = CleanupClient()
+    app = Application(repository, tmp_path / "global", client=client)
+    await app.open(initialize=True)
+    try:
+        await app.config.save(Settings(autonomy="full"))
+        ticket = await app.create_ticket("Commit cleanup", "Return two")
+        await app.move_ticket(ticket["id"], "Ready")
+        run = await app.start_ticket(ticket["id"])
+        client.worktree = Path(run["workspace"])
+        (repository / "build").mkdir()
+        (repository / "build" / "leftover.tmp").write_text("keep main checkout")
+        client.worktree_ready.set()
+        result = await asyncio.wait_for(app.wait_for_run(run["id"]), 30)
+        assert result["state"] == "completed", result
+        assert client.saw_blocking_path
+        assert not (client.worktree / "build").exists()
+        assert (repository / "build" / "leftover.tmp").read_text() == "keep main checkout"
+        assert not await app.git.dirty(client.worktree)
+    finally:
+        client.worktree_ready.set()
+        await app.close()

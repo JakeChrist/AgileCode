@@ -243,8 +243,17 @@ class ProcessRunner:
                 return {"commit": run["final_oid"], "files": await self.git.changed_files(run["base_oid"], run["final_oid"]), "message": "Previously committed; verified without a duplicate commit."}
             raise Conflict("Recorded final commit does not match current ticket HEAD.")
         current = await self.git.head_tree(ctx.workspace)
-        if await self.git.dirty(ctx.workspace):
-            raise Conflict("Commit Work requires the prior steps' committed files.")
+        status = await self.git.status(ctx.workspace)
+        if status:
+            raise Conflict(
+                "Commit Work requires the prior steps' committed files. "
+                "The ticket worktree is not clean; no final commit was created.\n"
+                f"Git status (porcelain):\n{status}\n"
+                "Inspect the listed files. Use git_command with git clean -nd to preview removal "
+                "and git clean -fd with explicit paths to remove unwanted untracked files. "
+                "Do not discard deliverables or make a separate commit to bypass this check. "
+                "Retry final_commit when the worktree is clean."
+            )
         outputs = decode(run["outputs"], {})
         assigned = decode(ctx.attempt["context"])["step"]
         if ctx.phase != "development" or assigned["kind"] != "commit":

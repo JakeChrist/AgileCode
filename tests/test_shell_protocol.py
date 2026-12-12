@@ -55,6 +55,27 @@ def test_command_guard_is_containment_only(tmp_path):
     assert guard.validate("printf x > ../outside.txt", work).decision=="block"
 
 
+def test_dedicated_git_tool_uses_containment_not_read_only_whitelist(tmp_path):
+    import shlex
+    from agilecode.adapters.guard import CommandGuard
+    from agilecode.application.services.git_commands import validate_git_command
+
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "subdir").mkdir()
+    guard = CommandGuard(Workspace(work, work, tmp_path / "global"))
+    for command in ("git clean -nd", "git clean -fd -- build/",
+                    "git add app.py", "git -C subdir clean -fd"):
+        argv = validate_git_command(command)
+        assert guard.validate_git(argv, work).decision == "ok"
+    for command in ("git -C .. clean -fd", "git -C subdir -C ../.. clean -fd",
+                    "git --work-tree=.. clean -fd"):
+        assert guard.validate_git(shlex.split(command), work).decision == "block"
+    assert guard.validate("git clean -fd", work).decision == "block"
+    with pytest.raises(AccessDenied):
+        validate_git_command("git fetch")
+
+
 def test_shell_does_not_inherit_endpoint_credentials(monkeypatch):
     monkeypatch.setenv("LOCAL_API_KEY","sensitive");monkeypatch.setenv("GIT_WORK_TREE","/wrong")
     env=shell_environment();assert "LOCAL_API_KEY" not in env and "GIT_WORK_TREE" not in env

@@ -269,9 +269,14 @@ class ShellService:
         self.foreground_id: str | None = None
         self.event_phase = event_phase
 
-    async def run(self, command: str, attempt_id: str | None, *, timeout=None, background=False) -> dict:
+    async def run(self, command: str, attempt_id: str | None, *, timeout=None, background=False,
+                  git_argv: list[str] | None = None) -> dict:
         cancellation_checkpoint()
-        decision = self.shell.guard.validate(command, self.shell.cwd)
+        if git_argv is not None:
+            command = shlex.join(git_argv)
+            decision = self.shell.guard.validate_git(git_argv, self.shell.cwd)
+        else:
+            decision = self.shell.guard.validate(command, self.shell.cwd)
         if decision.decision == "block":
             raise AccessDenied(decision.reason)
         job, artifact = await self.jobs.register(self, command, attempt_id, background=background)

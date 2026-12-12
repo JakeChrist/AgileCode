@@ -98,7 +98,7 @@ async def run_git_command(command, *, git=None, shell=None, attempt_id=None, set
             raise AgileCodeError("Ticket Git requires its shell, settings and write reservation.")
         async with write_lock:
             return await shell.run(shlex.join(argv), attempt_id,
-                timeout=settings().shell_command_timeout_seconds, background=False)
+                timeout=settings().shell_command_timeout_seconds, background=False, git_argv=argv)
     if git is None:
         raise AgileCodeError("A Git execution scope is required.")
     result = await git.run(*argv[1:], check=False)
