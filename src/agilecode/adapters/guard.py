@@ -77,7 +77,7 @@ class CommandGuard:
                 raise AccessDenied("This Git option requires an engine-owned operation.")
 
     def validate_git(self, argv: list[str], cwd: Path, *, read_only: bool = False) -> ContainmentDecision:
-        """Check literal Git invocation scope; original-project access is read-only."""
+        """Check literal Git invocation scope, optionally restricting read-only callers."""
         cwd = cwd.resolve()
         if not inside(cwd, self.workspace.root):
             return ContainmentDecision("block", "Shell cwd is outside this ticket worktree; recreate the shell.", str(cwd))

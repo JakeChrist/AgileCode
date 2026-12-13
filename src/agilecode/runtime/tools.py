@@ -383,7 +383,7 @@ class WorkspaceWriteTool(Tool):
 
 class WriteFileTool(WorkspaceWriteTool):
     name = "write_file"
-    description = "Create an absent file (create=true) or replace using its expected_hash. Worktree only."
+    description = "Create an absent file (create=true) or replace using its expected_hash in the current writable workspace."
     arguments = WriteArgs
 
     async def execute(self, args, execution_id):

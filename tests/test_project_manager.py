@@ -1450,7 +1450,7 @@ async def test_pm_cancel_ticket_moves_card_and_records_reason(repository, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_original_project_git_cannot_delete_or_stage_project_state(repository, tmp_path):
+async def test_pm_has_local_git_and_file_write_access(repository, tmp_path):
     from agilecode.core.types import AccessDenied
     from conftest import git
 
@@ -1467,16 +1467,46 @@ async def test_original_project_git_cannot_delete_or_stage_project_state(reposit
     try:
         ticket = await app.create_ticket("Keep this ticket", "Retain project state.")
         state = repository / ".agilecode" / "agilecode.db"
-        tool = app.project_manager._tool_manager().tools["git_command"]
+        tools = app.project_manager._tool_manager().tools
+        tool = tools["git_command"]
         assert state.exists()
         assert ignore.read_bytes() == before
         assert exclude.read_bytes() == before_exclude
         assert ".agilecode/" in (await app.git.status())
         assert not await app.git.dirty()
         assert (await tool.execute({"command": "git status --short"}, "inspect"))["exit_code"] == 0
+        # Ordinary local Git operations are no longer read-only for the PM.
+        debris = repository / "src" / "subtext.egg-info"
+        debris.mkdir(parents=True)
+        (debris / "PKG-INFO").write_text("generated metadata")
         for command in (
-            "git clean -fd", "git clean -ffdx", "git reset --hard HEAD",
-            "git add -A", "git -C . clean -fd", "git worktree remove --force .agilecode/worktrees/other",
+            "git clean -nd",
+            "git clean -fd -- src/subtext.egg-info/",
+        ):
+            result = await tool.execute({"command": command}, command)
+            assert result["exit_code"] == 0, result
+        assert not debris.exists()
+        assert state.exists()
+        written = await tools["write_file"].execute(
+            {"path": "pm-note.txt", "content": "PM maintenance\n", "create": True}, "pm-write")
+        assert (repository / "pm-note.txt").read_text() == "PM maintenance\n"
+        await tools["edit_file"].execute(
+            {"path": "pm-note.txt", "expected_hash": written["hash"],
+             "replacements": [{"old": "maintenance", "new": "updated"}]}, "pm-edit")
+        assert (repository / "pm-note.txt").read_text() == "PM updated\n"
+        for command in (
+            "git add -- pm-note.txt",
+            "git commit -m 'PM maintenance'",
+            "git reset --hard HEAD",
+            "git branch pm-maintenance",
+            "git merge pm-maintenance",
+        ):
+            result = await tool.execute({"command": command}, command)
+            assert result["exit_code"] == 0, result
+        assert (repository / "pm-note.txt").read_text() == "PM updated\n"
+        # Existing shared scope and remote-operation restrictions still apply.
+        for command in (
+            "git fetch", "git push", "git -C .. status",
             "git diff --output=.agilecode/agilecode.db",
             "git -C .agilecode status",
         ):

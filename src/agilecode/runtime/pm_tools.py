@@ -203,7 +203,7 @@ class CallbackTool(Tool):
 class ProjectGitCommandTool(Tool):
     uncertain_on_interrupt = True
     name = "git_command"
-    description = "Inspect the original project repository with read-only local Git commands. Project state and source mutations are not permitted; ticket worktrees and engine-owned integration handle changes. Remote operations and remote-tracking references are blocked."
+    description = "Run local Git commands in the original project repository, including staging, committing, merging, restoring and cleaning files. Remote operations and remote-tracking references are blocked. The .agilecode directory contains live project state: use explicit paths for staging and cleanup, and never delete or stage AgileCode runtime data."
     arguments = GitArgs
 
     def __init__(self, git):
