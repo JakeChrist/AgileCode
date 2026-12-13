@@ -12,7 +12,7 @@ from typing import Any, Callable
 from agilecode.application.cancellation import (CancellationToken, bind_cancellation, cancellation_checkpoint, current_cancellation)
 from agilecode.adapters.model import ContextWindowChanged, ModelError, ModelUnavailable
 from agilecode.adapters.store import decode, encode
-from agilecode.core.context import ContextManager, SummaryFailure
+from agilecode.core.context import ContextError, ContextManager, SummaryFailure
 from agilecode.core.types import AgileCodeError, GenerationStopped, NeedsReview, StepResult, now, uid
 from . import conversation_records as records
 
@@ -397,7 +397,8 @@ class ConversationEngine:
                 try:
                     prepared, budget = await self.prepare_context(
                         config, profile, history, version, control_revision, retain=not unfinished,
-                        tool_schemas=schemas, context_rejections=context_rejections)
+                        tool_schemas=schemas, context_rejections=context_rejections,
+                        include_rendered_slides=True)
                     await self._check(config)
                     await invoke(config.validate_request, prepared)
                     response = await self.generate_and_record(
@@ -411,6 +412,9 @@ class ConversationEngine:
                     continue
                 except ContextWindowChanged as exc:
                     context_rejections += 1
+                    if context_rejections > 1:
+                        raise ContextError("Provider rejected the request after refreshing its context capacity. "
+                                           f"No further speculative compression will be attempted: {exc}") from None
                     if not context_failure_reported:
                         await self._emit(config, "technical_failure", issue="context_request",
                                          message=str(exc), status="retrying")
@@ -566,7 +570,7 @@ class ConversationEngine:
         return blocked
 
     async def prepare_context(self, config, profile, history, version, control_revision, *,
-                              retain=False, tool_schemas=(), context_rejections=0):
+                              retain=False, tool_schemas=(), context_rejections=0, include_rendered_slides=False):
         # Compact only what will be sent; excluded reasoning stays in storage.
         wire_history = []
         for message in history:
@@ -587,34 +591,42 @@ class ConversationEngine:
             elif checkpoint is not None:
                 await records.retain_context(self.store, config.session_id, None)
         window = await self.client.context_window(profile)
-        # Reserve space for the tool declarations, which are part of the real
-        # prompt although they are sent as a separate API field.
-        schema_tokens = self.context.estimate([{"tools": tool_schemas}]) if tool_schemas else 0
-        # On explicit provider rejection, leave progressively more headroom
-        # for protocol/template overhead and tokenizer-estimation mismatch.
-        correction_reserve = min(window // 2, context_rejections * max(128, window // 8))
-        if window - schema_tokens - correction_reserve <= 512:
-            raise ModelError(
-                "The provider context cannot fit required tool definitions and control instructions. "
-                "Use a provider with a larger context window or reduce the tools exposed to this role."
-            )
+        counter = getattr(self.client, "count_prompt_tokens", None)
+        if not callable(counter):
+            raise ContextError("The provider adapter does not support exact prompt token counting. "
+                               "No token estimate will be substituted.")
         current_attempt = 1
-        target_bytes = 0
+        target_tokens = 1
         summary_problem = False
         last_summary_request = None
+
+        async def count(messages):
+            await self._check(config)
+            if include_rendered_slides:
+                from .presentation_tools import attach_rendered_slides
+                messages = await attach_rendered_slides(self.store, config.session_id, messages)
+            return await counter(profile, messages, list(tool_schemas))
+
+        def summary_messages(text, target):
+            instructions = (config.summary_instruction
+                            + f" Aim for a summary of no more than {target} model tokens. "
+                              "If an earlier summary was too long or empty, produce a shorter, "
+                              "nonempty one. Preserve the important decisions and findings.")
+            return [{"role": "system", "content": instructions}, {"role": "user", "content": text}]
+
+        async def count_summary(text, target):
+            await self._check(config)
+            return await counter(profile, summary_messages(text, target), [])
 
         async def summarize(text):
             nonlocal last_summary_request
             await self._check(config)
-            instructions = (config.summary_instruction
-                            + f" Keep the summary under {target_bytes} UTF-8 bytes. "
-                              "If an earlier summary was too long or empty, produce a shorter, "
-                              "nonempty one. Preserve the important decisions and findings.")
-            response = await self.generate_and_record(config, profile, [
-                {"role": "system", "content": instructions},
-                {"role": "user", "content": text}], [], version, control_revision,
+            summary_input = summary_messages(text, target_tokens)
+            prompt_tokens = await counter(profile, summary_input, [])
+            response = await self.generate_and_record(config, profile, summary_input, [], version, control_revision,
                 purpose="context_preparation",
-                budget={"summary_attempt": current_attempt, "summary_input_bytes": len(text.encode("utf-8"))})
+                budget={"summary_attempt": current_attempt, "input_tokens": prompt_tokens,
+                        "context_window": window, "count_source": "provider"})
             last_summary_request = response.get("request_id")
             if response["status"] == "input_changed":
                 raise InputChanged
@@ -634,11 +646,11 @@ class ConversationEngine:
             return content
 
         async def on_summary_attempt(result):
-            nonlocal current_attempt, last_summary_request, target_bytes, summary_problem
+            nonlocal current_attempt, last_summary_request, target_tokens, summary_problem
             status = result["status"]
             if status == "started":
                 current_attempt = result["attempt"]
-                target_bytes = result["target_bytes"]
+                target_tokens = result["target_tokens"]
                 last_summary_request = None
             else:
                 logging.getLogger(__name__).info(
@@ -664,13 +676,9 @@ class ConversationEngine:
 
         prepared, budget = await self.context.prepare(
             working_history, window, summarize, continuation=config.continuation,
-            request_overhead_tokens=schema_tokens + correction_reserve,
+            count_tokens=count, count_summary_tokens=count_summary,
             on_summary_attempt=on_summary_attempt)
-        budget.update(
-            tool_schema_estimate=schema_tokens,
-            context_correction_reserve=correction_reserve,
-            estimated_complete_request_tokens=budget.get("estimated_input_tokens", self.context.estimate(prepared)) + schema_tokens,
-        )
+        budget["provider_context_rejections"] = context_rejections
         await self._check(config)
         if retain and budget.get("compacted"):
             await records.retain_context(self.store, config.session_id,
@@ -762,8 +770,12 @@ class ConversationEngine:
             else:
                 await self.store.transaction(lambda c: records.operation_in(c, "conversation-generation:" + request_id,
                     "conversation_generation", session, {"purpose": purpose}, "completed", turn.message))
+            verification = getattr(self.client, "verify_prompt_tokens", None)
+            mismatch = verification(profile, (budget or {}).get("input_tokens"), turn.usage) if callable(verification) else None
+            if mismatch:
+                logging.getLogger(__name__).warning("%s", mismatch)
             await self.store.update("requests", request_id, status="completed", response_model=turn.model,
-                usage=encode(turn.usage) if turn.usage is not None else None, finished=now())
+                usage=encode(turn.usage) if turn.usage is not None else None, error=mismatch, finished=now())
             return {"status": "stopped" if stopped else "input_changed" if changed else "truncated" if truncated else "completed",
                     "content": turn.message.get("content") or "", "message": turn.message, "request_id": request_id}
         except BaseException as exc:
@@ -827,6 +839,9 @@ class ConversationEngine:
                         purpose=purpose, budget=budget)
                 except ContextWindowChanged as exc:
                     context_rejections += 1
+                    if context_rejections > 1:
+                        raise ContextError("Provider rejected the request after refreshing its context capacity. "
+                                           f"No further speculative compression will be attempted: {exc}") from None
                     await asyncio.sleep(1)
         except BaseException as exc:
             if isinstance(exc, GenerationStopped) or config.session_id in self.stop_requested:

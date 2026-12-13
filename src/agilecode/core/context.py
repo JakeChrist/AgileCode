@@ -164,7 +164,7 @@ class ContextManager:
         Its prefix boundary includes the surviving verbatim tail, so subsequent
         messages can be appended exactly once, including complete tool exchanges.
         """
-        return {"version": 1, "source_count": len(source),
+        return {"version": 2, "source_count": len(source),
                 "source_digest": cls._source_digest(source), "messages": deepcopy(prepared),
                 "prepared_digest": cls._digest(prepared),
                 "summary_indices": [i for i, m in enumerate(prepared) if isinstance(m, _SummaryMessage)]}
@@ -178,7 +178,7 @@ class ContextManager:
         its matching transcript remains valid. Invalid/older records are safely
         rebuilt from canonical history rather than trusted as task context.
         """
-        if not isinstance(checkpoint, dict) or checkpoint.get("version") != 1:
+        if not isinstance(checkpoint, dict) or checkpoint.get("version") != 2:
             return None
         count = checkpoint.get("source_count")
         prepared = checkpoint.get("messages")
@@ -202,11 +202,6 @@ class ContextManager:
                 return None
             resumed[i] = _SummaryMessage(resumed[i])
         return resumed
-
-    @staticmethod
-    def estimate(items: list[dict]) -> int:
-        # Conservative estimate used only to decide when to compact.
-        return (len(json.dumps(items, ensure_ascii=False).encode("utf-8")) + 2) // 3
 
     @staticmethod
     def _groups(messages: list[dict]) -> list[list[dict]]:
@@ -248,132 +243,171 @@ class ContextManager:
         )
 
     @staticmethod
-    def _chunks(text: str, target_bytes: int) -> list[str]:
-        """Split on Unicode boundaries using the same byte basis as estimate."""
-        raw = text.encode("utf-8")
-        chunks = []
-        start = 0
-        while start < len(raw):
-            end = min(start + target_bytes, len(raw))
-            while end < len(raw) and raw[end] & 0xC0 == 0x80:
-                end -= 1
-            if end == start:
-                raise ContextError("The provider context is too small to prepare a summary. "
-                                   "Choose a larger provider context and resume; saved history is retained.")
-            chunks.append(raw[start:end].decode("utf-8"))
-            start = end
-        return chunks
+    async def _count(counter, value):
+        result = await counter(value)
+        if type(result) is not int or result < 0:
+            raise ContextError("Provider returned an invalid prompt token count; no estimate will be substituted.")
+        return result
+
+    @staticmethod
+    def _limits(window):
+        if type(window) is not int or window < 2:
+            raise ContextError("Provider did not report a usable loaded context window.")
+        # High and low watermarks, not maximum generation token settings.
+        return max(1, window * 9 // 10), max(1, window * 8 // 10)
 
     async def _compress_text(self, text: str, context_window: int,
                              summarize: Callable[[str], Awaitable[str]], *,
-                             _require_progress: bool = True, chunk_bytes: int | None = None) -> str:
-        # A retry can reduce chunk size without modifying or deleting history.
-        target_bytes = min((context_window - 512) * 2, chunk_bytes or (context_window - 512) * 2)
-        if target_bytes <= 0:
-            raise ContextError("The provider context cannot fit summary instructions. "
-                               "Choose a larger provider context and resume; saved history is retained.")
-        while len(text.encode("utf-8")) > target_bytes:
-            summaries = [await self._compress_text(piece, context_window, summarize,
-                                                   _require_progress=False, chunk_bytes=target_bytes)
-                         for piece in self._chunks(text, target_bytes)]
+                             count_summary: Callable[[str], Awaitable[int]]) -> str:
+        limit, _ = self._limits(context_window)
+        while True:
+            original_size = await self._count(count_summary, text)
+            if original_size <= limit:
+                summary = (await summarize(text)).strip()
+                if not summary:
+                    raise SummaryFailure("Context summarization returned empty output.", reason="empty",
+                                         input_bytes=len(text.encode("utf-8")))
+                if await self._count(count_summary, summary) >= original_size:
+                    raise SummaryFailure("Context summarization returned non-reducing output.",
+                                         reason="non_reducing", input_bytes=len(text.encode("utf-8")),
+                                         output_bytes=len(summary.encode("utf-8")))
+                return summary
+
+            # Split on code-point boundaries; every chunk is checked using the
+            # actual formatted summary-request token count, not its text length.
+            pending = [text]
+            summaries = []
+            while pending:
+                piece = pending.pop()
+                if await self._count(count_summary, piece) > limit:
+                    if len(piece) < 2:
+                        raise ContextError("The provider context cannot fit the required summary instructions.")
+                    midpoint = len(piece) // 2
+                    pending.extend((piece[midpoint:], piece[:midpoint]))
+                    continue
+                summary = (await summarize(piece)).strip()
+                if not summary:
+                    raise SummaryFailure("Context summarization returned empty output.", reason="empty",
+                                         input_bytes=len(piece.encode("utf-8")))
+                summaries.append(summary)
             combined = "\n\n".join(summaries)
-            if len(combined.encode("utf-8")) >= len(text.encode("utf-8")):
-                raise SummaryFailure("Combined context summaries did not reduce the oversized input.",
+            if await self._count(count_summary, combined) >= original_size:
+                raise SummaryFailure("Combined context summaries did not reduce the actual token count.",
                                      reason="non_reducing", input_bytes=len(text.encode("utf-8")),
                                      output_bytes=len(combined.encode("utf-8")))
-            # Recombine iteratively: even many successful reductions must not
-            # exhaust Python's recursion depth before reaching the provider size.
             text = combined
-        summary = (await summarize(text)).strip()
-        if not summary:
-            raise SummaryFailure("Context summarization returned empty output.",
-                                 reason="empty", input_bytes=len(text.encode("utf-8")))
-        if _require_progress and len(summary.encode("utf-8")) >= len(text.encode("utf-8")):
-            raise SummaryFailure("Context summarization returned non-reducing output.",
-                                 reason="non_reducing", input_bytes=len(text.encode("utf-8")),
-                                 output_bytes=len(summary.encode("utf-8")))
-        # An individual chunk may be difficult to compress; the combined
-        # multi-chunk summary must still make actual byte-based progress.
-        return summary
 
     async def prepare(self, messages: list[dict], context_window: int,
                       summarize: Callable[[str], Awaitable[str]], *,
+                      count_tokens: Callable[[list[dict]], Awaitable[int]],
+                      count_summary_tokens: Callable[[str, int], Awaitable[int]],
                       continuation: str | None = None,
-                      request_overhead_tokens: int = 0,
                       on_summary_attempt: Callable[[dict], Awaitable[None]] | None = None
                       ) -> tuple[list[dict], dict]:
-        # Tool schemas belong to the main request, not to summary-generation
-        # requests. Subtract their cost from the main budget only.
-        if type(request_overhead_tokens) is not int or request_overhead_tokens < 0:
-            raise ValueError("Request overhead must be a nonnegative integer.")
-        # Leave room for reasoning and complete tool-call/text generation.
-        budget = context_window - max(512, context_window // 4) - request_overhead_tokens
-        if not messages:
-            return [], {"estimated_input_tokens": 0, "estimator": "utf8_bytes/3", "compacted": False}
-        # Own a request-view copy, including nested tool calls/content blocks.
-        # Neither compaction nor a caller modifying its result can edit history.
+        trigger, target = self._limits(context_window)
         groups = self._groups(deepcopy(messages))
-        pinned = [message for group in groups for message in group
-                  if message.get("role") in {"system", "developer"}]
-        if self.estimate(pinned) > budget:
-            raise ContextError("Required control instructions exceed the provider context. "
-                               "They cannot be summarized or dropped. Choose a larger provider context "
-                               "or revise the instructions before resuming; saved history is retained.")
-        latest_user = next((group for group in reversed(groups) if group[0].get("role") == "user"
-                            and not isinstance(group[0], _SummaryMessage)
-                            and (continuation is None or group[0].get("content") != continuation)), None)
-        if latest_user is not None and self.estimate(pinned + latest_user) > budget:
-            raise ContextError("The latest user input and required control instructions exceed the provider context. "
-                               "The current input cannot be summarized or dropped. Shorten it or choose a larger "
-                               "provider context before resuming; saved history is retained.")
-        protected = {id(group) for group in groups
-                     if group[0].get("role") in {"system", "developer"} or group is latest_user}
 
-        def flatten():
-            return [message for group in groups for message in group]
+        def flatten(items):
+            return [message for group in items for message in group]
 
+        async def measure(items):
+            return await self._count(count_tokens, flatten(items))
+
+        size = await measure(groups)
         compacted = False
         attempts_used = 0
         failures = 0
-        # Previous summaries may be rolled into a new summary, never into
-        # another authoritative state representation.
-        summary_groups = {id(group) for group in groups if isinstance(group[0], _SummaryMessage)}
+        latest_user = next((group for group in reversed(groups) if group[0].get("role") == "user"
+                            and not isinstance(group[0], _SummaryMessage)
+                            and (continuation is None or group[0].get("content") != continuation)), None)
+        protected = {id(group) for group in groups
+                     if group[0].get("role") in {"system", "developer"} or group is latest_user}
         summary_prefix = self.summary_prefix
-        summary_overhead = self.estimate([{"role": "user", "content": summary_prefix}])
-        size = self.estimate(flatten())
-        while size > budget:
-            eligible = [index for index, group in enumerate(groups)
-                        if id(group) not in protected]
-            if not eligible:
-                raise ContextError("Required context cannot fit the provider window. "
-                                   "Choose a larger provider context and resume; saved history is retained.")
+
+        def metadata():
+            return {"input_tokens": size, "context_window": context_window,
+                    "context_utilization": size / context_window,
+                    "compaction_trigger_tokens": trigger, "compaction_target_tokens": target,
+                    "count_source": "provider", "compacted": compacted,
+                    "summary_attempts": attempts_used, "summary_failures": failures}
+
+        if size <= trigger:
+            return flatten(groups), metadata()
+
+        required = [group for group in groups if id(group) in protected]
+        if required:
+            required_size = size if len(required) == len(groups) else (
+                await measure(required) if latest_user is not None else None)
+            if required_size is not None and required_size >= context_window:
+                subject = "The latest user input and required control instructions" if latest_user else "Required control instructions"
+                raise ContextError(subject + " exceed the provider context. They cannot be summarized or dropped. "
+                                   "Choose a larger provider context; saved history is retained.")
+            # A large immutable current instruction may prevent reaching the
+            # normal low watermark, but never force compression of controls.
+            if required_size is not None:
+                target = max(target, min(trigger, required_size))
+
+        while size > target:
             spans = []
-            for index in eligible:
+            for index, group in enumerate(groups):
+                if id(group) in protected:
+                    continue
                 if spans and spans[-1][1] == index:
                     spans[-1] = (spans[-1][0], index + 1)
                 else:
                     spans.append((index, index + 1))
-            sizes = [self.estimate([m for group in groups[a:b] for m in group]) for a, b in spans]
-            needed = summary_overhead + size - budget
-            useful = next((i for i, n in enumerate(sizes) if n > needed),
-                          max(range(len(spans)), key=sizes.__getitem__))
-            start, end = spans[useful]
+            if not spans:
+                if size < context_window:
+                    break
+                raise ContextError("Required context cannot fit the provider window. "
+                                   "Choose a larger provider context; saved history is retained.")
 
-            # Select enough complete exchanges to make useful progress rather
-            # than asking the model to compress isolated tiny messages.
-            take = 1
-            while take < end - start and self.estimate(
-                [m for group in groups[start:start + take] for m in group]
-            ) <= needed:
-                take += 1
-            if id(groups[start]) in summary_groups and end - start > 1:
-                take = max(2, take)
+            placeholder = [_SummaryMessage({"role": "user", "content": summary_prefix})]
 
-            # Keep the requested summary size stable across retries.
-            # Accept a useful summary whenever it reduces the actual request.
-            source = self._summary_source(groups[start:start + take])
+            async def removed_size(start, end):
+                return await measure(groups[:start] + [placeholder] + groups[end:])
+
+            # Count complete candidate prompts, including their actual template
+            # and tools. Prefer the oldest span that can make enough room,
+            # preserving the recent verbatim exchanges where possible.
+            excess = size - target
+            goal = 2 * excess
+            candidates = []
+            for start, end in spans:
+                reduced = await removed_size(start, end)
+                if reduced < size:
+                    candidates.append((start, end, reduced))
+                    if size - reduced >= goal:
+                        break
+            if not candidates:
+                if size <= trigger:
+                    break
+                raise ContextError("No summarizable exchange can reduce the measured context. "
+                                   "Choose a larger provider context; saved history is retained.")
+            chosen = next((item for item in candidates if size - item[2] >= goal),
+                          min(candidates, key=lambda item: item[2]))
+            start, end, reduced = chosen
+            if size - reduced >= goal:
+                left, right = start + 1, end
+                while left < right:
+                    middle = (left + right) // 2
+                    if size - await removed_size(start, middle) >= goal:
+                        right = middle
+                    else:
+                        left = middle + 1
+                end = left
+                if isinstance(groups[start][0], _SummaryMessage) and end < chosen[1]:
+                    end = max(end, start + 2)
+                reduced = await removed_size(start, end)
+
+            source = self._summary_source(groups[start:end])
             input_bytes = len(source.encode("utf-8"))
-            target_bytes = max(256, input_bytes // 2)
+            # This is guidance to the summarizer, not a provider output limit.
+            # The candidate request is always re-counted after the summary.
+            target_tokens = max(1, (size - reduced) // 2)
+            async def count_summary(text):
+                return await count_summary_tokens(text, target_tokens)
+
             attempt = 0
             while True:
                 attempt += 1
@@ -381,17 +415,16 @@ class ContextManager:
                 if on_summary_attempt:
                     await on_summary_attempt({"status": "started", "attempt": attempt,
                                               "input_bytes": input_bytes, "output_bytes": 0,
-                                              "target_bytes": target_bytes, "reason": None})
+                                              "target_tokens": target_tokens, "reason": None})
                 try:
-                    summary = await self._compress_text(source, context_window, summarize)
+                    summary = await self._compress_text(source, context_window, summarize,
+                                                        count_summary=count_summary)
                     output_bytes = len(summary.encode("utf-8"))
-                    summary_group = [_SummaryMessage({
-                        "role": "user", "content": summary_prefix + summary,
-                    })]
-                    candidate = groups[:start] + [summary_group] + groups[start + take:]
-                    candidate_size = self.estimate([m for group in candidate for m in group])
+                    summary_group = [_SummaryMessage({"role": "user", "content": summary_prefix + summary})]
+                    candidate = groups[:start] + [summary_group] + groups[end:]
+                    candidate_size = await measure(candidate)
                     if candidate_size >= size:
-                        raise SummaryFailure("Summary did not reduce the actual request.",
+                        raise SummaryFailure("Summary did not reduce the actual request token count.",
                                              reason="non_reducing", input_bytes=input_bytes,
                                              output_bytes=output_bytes)
                 except SummaryFailure as exc:
@@ -400,25 +433,16 @@ class ContextManager:
                         await on_summary_attempt({"status": "failed", "attempt": attempt,
                                                   "input_bytes": exc.input_bytes or input_bytes,
                                                   "output_bytes": exc.output_bytes,
-                                                  "target_bytes": target_bytes,
-                                                  "reason": exc.reason})
+                                                  "target_tokens": target_tokens, "reason": exc.reason})
                     await asyncio.sleep(0.25)
                     continue
                 if on_summary_attempt:
                     await on_summary_attempt({"status": "succeeded", "attempt": attempt,
                                               "input_bytes": input_bytes, "output_bytes": output_bytes,
-                                              "target_bytes": target_bytes, "reason": None})
-                summary_groups.difference_update(id(group) for group in groups[start:start + take])
+                                              "target_tokens": target_tokens, "reason": None})
                 groups = candidate
-                summary_groups.add(id(summary_group))
                 size = candidate_size
                 compacted = True
                 break
 
-        return flatten(), {
-            "estimated_input_tokens": size,
-            "estimator": "utf8_bytes/3",
-            "compacted": compacted,
-            "summary_attempts": attempts_used,
-            "summary_failures": failures,
-        }
+        return flatten(groups), metadata()

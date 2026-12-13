@@ -190,3 +190,31 @@ Additional documentation is available in the docs/ directory.
 AgileCode is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
 
 Third-party dependency and licensing information is available in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+
+### Exact provider token accounting
+
+AgileCode counts each complete chat request before dispatch, including instructions,
+tools, template tokens and conversation history. It prefers the provider's
+`/chat/completions/input_tokens` endpoint. For older llama.cpp servers it uses
+`/apply-template` and `/tokenize`; LM Studio uses the Python SDK's native loaded-model
+template and tokenizer. These operations do not generate a completion or load a
+model. LM Studio must be accessible directly at its configured HTTP address for
+the SDK fallback; install the declared Python dependencies when upgrading.
+
+Compression starts above 90% of the loaded context capacity and aims for 80%;
+these are input watermarks, not output limits. Summary requests and resulting
+prompts are also measured. The complete original conversation remains stored.
+Older heuristic-created retained summaries are rebuilt from canonical history
+when next used. When a provider cannot count the actual request (including some
+multimodal or custom-template requests), AgileCode stops with an explicit
+explanation rather than guessing. When returned prompt usage disagrees with the
+preflight count, the completed response is retained, the discrepancy is
+recorded, and further token-based preparation for that provider/model is blocked
+until its context metadata is invalidated or the application is restarted.
+
+Generation speed uses actual streamed provider token counters or provider timing
+statistics. The board reports unavailable if it cannot measure the entire active
+total; it never converts text length into tokens. Some LM Studio OpenAI-compatible
+streams report token usage only when the request finishes, so a live rate may be
+unavailable for those streams. No generation endpoint is silently switched.

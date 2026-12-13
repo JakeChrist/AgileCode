@@ -13,6 +13,7 @@ import httpx
 from openai import AsyncOpenAI, APIConnectionError, APIError, APIStatusError, Omit
 from agilecode.core.types import AgileCodeError, ModelProfile
 from agilecode.adapters.generation_rate import GenerationRate, combined_generation_rate
+from agilecode.adapters.token_count import PromptTokenCounter, TokenCountingError
 
 
 class ModelError(AgileCodeError):
@@ -162,6 +163,7 @@ class OpenAICompatibleClient:
         self._context_windows: dict[tuple[str, str, str | None], int] = {}
         self._context_window_tasks: dict[tuple[str, str, str | None], asyncio.Task[int]] = {}
         self._generation_rates: set[GenerationRate] = set()
+        self._prompt_counter = PromptTokenCounter(self)
 
     @staticmethod
     def headers(profile: ModelProfile) -> dict[str, str]:
@@ -273,7 +275,9 @@ class OpenAICompatibleClient:
 
     def invalidate_context_window(self, profile: ModelProfile) -> None:
         """Forget observed context metadata after evidence that the loaded instance changed."""
-        self._context_windows.pop(self._context_key(profile), None)
+        key = self._context_key(profile)
+        self._context_windows.pop(key, None)
+        self._prompt_counter.invalidate(key)
 
     async def _discover_context_window(self, profile: ModelProfile) -> int:
         """Ask the provider for the effective context capacity of the selected loaded model."""
@@ -343,6 +347,7 @@ class OpenAICompatibleClient:
                 (props.get("default_generation_settings") or {}).get("n_ctx")
             )
             if value is not None:
+                self._prompt_counter.llamacpp.add(self._context_key(profile))
                 return value
 
         if availability and not any(availability):
@@ -388,21 +393,35 @@ class OpenAICompatibleClient:
     def generation_rate(self) -> dict:
         return combined_generation_rate(self._generation_rates)
 
-    async def stream(self, profile: ModelProfile, messages: list[dict], tools: list[dict], on_delta: Callable[[str, Any], None] | None = None) -> Turn:
-        # Remove locally recorded reasoning unless this particular endpoint needs it
-        # round-tripped. This is a user-selected protocol option, not an inferred model flag.
+    @staticmethod
+    def _wire_messages(profile, messages):
         wire = []
         for message in messages:
             item = dict(message)
             if not profile.round_trip_reasoning:
                 item.pop("reasoning_content", None)
             wire.append(item)
+        return wire
+
+    async def count_prompt_tokens(self, profile, messages, tools):
+        try:
+            return await self._prompt_counter.count(profile, self._wire_messages(profile, messages), tools)
+        except TokenCountingError as exc:
+            raise ModelError(str(exc)) from None
+
+    def verify_prompt_tokens(self, profile, expected, usage):
+        return self._prompt_counter.verify(profile, expected, usage)
+
+    async def stream(self, profile: ModelProfile, messages: list[dict], tools: list[dict], on_delta: Callable[[str, Any], None] | None = None) -> Turn:
+        wire = self._wire_messages(profile, messages)
         sdk = self._sdk_client(profile)
         # One physical model request per call. The shared conversation engine
         # owns bounded retries so its limits cannot multiply with adapter retries.
         timeout = httpx.Timeout(profile.timeout_seconds, read=None)
         assembler = StreamAssembler()
         options = dict(profile.request_options)
+        if profile.model and self._context_key(profile) in self._prompt_counter.llamacpp:
+            options["timings_per_token"] = True
         stream_options = options.pop("stream_options", {}) or {}
         if not isinstance(stream_options, dict):
             raise ModelError("stream_options must be an object.")
@@ -493,4 +512,7 @@ class OpenAICompatibleClient:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._context_window_tasks.clear()
         self._context_windows.clear()
+        self._prompt_counter.modes.clear()
+        self._prompt_counter.mismatches.clear()
+        self._prompt_counter.llamacpp.clear()
         await self.http.aclose()

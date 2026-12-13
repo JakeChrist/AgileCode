@@ -16,6 +16,10 @@ class ScriptedModel:
 
     async def resolve(self, profile):
         return profile.model_copy(update={"model": "fixture-model"})
+    async def context_window(self, profile): return 32768
+    async def count_prompt_tokens(self, profile, messages, tools):
+        # The demo model has a deliberately synthetic character tokenizer.
+        return len(json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False))
     async def close(self): pass
     async def models(self, profile): return [{"id":"fixture-model"}]
 
