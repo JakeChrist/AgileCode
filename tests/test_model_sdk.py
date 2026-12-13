@@ -283,8 +283,9 @@ async def test_live_generation_rate_is_cleared_on_completion_or_cancellation(mon
 
     class Stream(httpx.AsyncByteStream):
         async def __aiter__(self):
-            for content in ("abc", "abcdef"):
-                chunk = {"choices": [{"delta": {"content": content}}]}
+            for content, count in (("abc", 3), ("abcdef", 11)):
+                chunk = {"choices": [{"delta": {"content": content}}],
+                         "usage": {"completion_tokens": count, "prompt_tokens": 10, "total_tokens": 10 + count}}
                 yield ("data: " + json.dumps(chunk) + "\n\n").encode()
             if cancel:
                 await asyncio.Event().wait()
@@ -313,10 +314,10 @@ async def test_live_generation_rate_is_cleared_on_completion_or_cancellation(mon
         else:
             await task
         assert snapshots == [
-            {"tokens_per_second": None, "estimated": False},
-            {"tokens_per_second": 2, "estimated": True},
+            {"tokens_per_second": None, "active": 1},
+            {"tokens_per_second": 8, "active": 1},
         ]
-        assert client.generation_rate() == {"tokens_per_second": None, "estimated": False}
+        assert client.generation_rate() == {"tokens_per_second": None, "active": 0}
     finally:
         if not task.done():
             task.cancel()

@@ -408,7 +408,7 @@ class Application:
 
     def generation_rate(self) -> dict:
         measurement = getattr(self.client, "generation_rate", None)
-        return measurement() if callable(measurement) else {"tokens_per_second": None, "estimated": False}
+        return measurement() if callable(measurement) else {"tokens_per_second": None, "active": 0}
 
     async def models(self, provider_id=None, *, profile=None):
         from agilecode.adapters.model import OpenAICompatibleClient

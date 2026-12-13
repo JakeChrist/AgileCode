@@ -4,23 +4,23 @@ import json
 from test_tool_settings_qml import QQuickItem, main, qt, value, wait_for
 
 
-def test_generation_rate_label_is_live_and_marks_estimates(main):
+def test_generation_rate_label_is_live_and_reports_unavailable(main):
     root, backend = main
     label = root.findChild(QQuickItem, "generationRateLabel")
     assert label is not None
     assert not value(label, "visible")
 
-    def update(rate, estimated):
+    def update(rate, active):
         identity = "rate-test"
         root.setProperty("generationRateRequestId", identity)
         backend.response.emit(identity, "generation_rate", json.dumps({
-            "ok": True, "data": {"tokens_per_second": rate, "estimated": estimated},
+            "ok": True, "data": {"tokens_per_second": rate, "active": active},
         }))
 
-    update(107.34, False)
+    update(107.34, 1)
     wait_for(lambda: value(label, "visible"))
     assert value(label, "text") == "Total: 107.3 tok/s"
-    update(82.5, True)
-    wait_for(lambda: value(label, "text") == "Total: ~82.5 tok/s")
-    update(None, False)
+    update(None, 1)
+    wait_for(lambda: value(label, "text") == "Token rate unavailable")
+    update(None, 0)
     wait_for(lambda: not value(label, "visible"))

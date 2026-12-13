@@ -31,7 +31,7 @@ ApplicationWindow {
     property bool settingsReloadRequested: false
     property string settingsReloadRequestId: ""
     property var providerPool: ({format_version: 1, default_provider_id: null, providers: []})
-    property var generationRate: ({tokens_per_second: null, estimated: false})
+    property var generationRate: ({tokens_per_second: null, active: 0})
     property string generationRateRequestId: ""
     property var detail: ({})
     property bool ticketNoteBusy: false
@@ -772,7 +772,7 @@ ApplicationWindow {
             if (!root.generationRateRequestId)
                 root.generationRateRequestId = root.request("generation_rate");
             else
-                root.generationRate = ({tokens_per_second: null, estimated: false});
+                root.generationRate = ({tokens_per_second: null, active: 0});
         }
     }
     Timer { interval: 3000; running: root.engineReady; repeat: true; onTriggered: { if (root.selectedTicket && inspector.opened) root.request("detail", {ticket: root.selectedTicket}); } }
@@ -857,7 +857,7 @@ ApplicationWindow {
             if (action === "generation_rate") {
                 if (identity === root.generationRateRequestId) {
                     root.generationRateRequestId = "";
-                    root.generationRate = envelope.ok ? envelope.data : ({tokens_per_second: null, estimated: false});
+                    root.generationRate = envelope.ok ? envelope.data : ({tokens_per_second: null, active: 0});
                 }
                 return;
             }
@@ -1213,8 +1213,8 @@ ApplicationWindow {
                         Text { width: parent.width; text: root.defaultProviderEntry() ? (root.defaultProviderEntry().name + (root.defaultProviderEntry().profile.model ? " · " + root.defaultProviderEntry().profile.model : "")) : "Not configured"; wrapMode: Text.WordWrap; maximumLineCount: 2; font.pixelSize: 12; color: root.ink }
                         Text {
                             id: generationRateLabel; objectName: "generationRateLabel"
-                            visible: typeof root.generationRate.tokens_per_second === "number"
-                            text: visible ? "Total: " + (root.generationRate.estimated ? "~" : "") + root.generationRate.tokens_per_second.toFixed(1) + " tok/s" : ""
+                            visible: root.generationRate.active > 0 || typeof root.generationRate.tokens_per_second === "number"
+                            text: typeof root.generationRate.tokens_per_second === "number" ? "Total: " + root.generationRate.tokens_per_second.toFixed(1) + " tok/s" : "Token rate unavailable"
                             font.pixelSize: 12; color: root.dark ? "#9bddc3" : "#24694e"
                         }
                         Text { text: "Independent ticket worktrees"; font.pixelSize: 10; color: root.muted }

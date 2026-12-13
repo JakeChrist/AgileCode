@@ -402,6 +402,11 @@ class OpenAICompatibleClient:
         # owns bounded retries so its limits cannot multiply with adapter retries.
         timeout = httpx.Timeout(profile.timeout_seconds, read=None)
         assembler = StreamAssembler()
+        options = dict(profile.request_options)
+        stream_options = options.pop("stream_options", {}) or {}
+        if not isinstance(stream_options, dict):
+            raise ModelError("stream_options must be an object.")
+        stream_options = {**stream_options, "include_usage": True}
         received = False
         meter = GenerationRate()
         self._generation_rates.add(meter)
@@ -411,7 +416,8 @@ class OpenAICompatibleClient:
                 messages=wire,
                 stream=True,
                 tools=tools or Omit(),
-                extra_body=profile.request_options,
+                stream_options=stream_options,
+                extra_body=options,
                 extra_headers={"Authorization": Omit()} if not profile.api_key_env else None,
                 timeout=timeout,
             ) as response:
@@ -428,10 +434,7 @@ class OpenAICompatibleClient:
                         received = True
                         data = chunk.model_dump(exclude_unset=True)
                         events = assembler.feed(data)
-                        if assembler.finish_reason is not None:
-                            self._generation_rates.discard(meter)
-                        else:
-                            meter.observe(data, events)
+                        meter.observe(data, events)
                         for kind, value in events:
                             if on_delta:
                                 on_delta(kind, value)
