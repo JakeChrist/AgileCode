@@ -10,7 +10,7 @@ import pytest
 from agilecode.adapters.model import ContextWindowChanged, Turn
 from agilecode.adapters.store import ProjectStore, encode
 from agilecode.core.context import ContextError
-from conftest import FixtureContextManager as ContextManager
+from conftest import FixtureContextManager as ContextManager, fixture_prompt_tokens
 from agilecode.core.tools import Tool, ToolManager
 from agilecode.core.types import Events, ModelProfile, Settings
 from agilecode.runtime.conversation import ConversationConfig, ConversationEngine
@@ -51,15 +51,20 @@ class Client:
                 await asyncio.Event().wait()
             return Turn({"role": "assistant", "content": "Retained earlier decisions and observations."},
                         "fixture", None, "stop")
-        self.requests.append(deepcopy(messages))
         if self.refresh_window:
+            self.requests.append(deepcopy(messages))
             self.refresh_window = False
             self.window = 1800
             raise ContextWindowChanged("Provider context was refreshed")
+        if fixture_prompt_tokens(messages, schemas) >= self.window:
+            raise ContextWindowChanged("Provider rejected oversized fixture input")
+        self.requests.append(deepcopy(messages))
         if self.fail_main:
             self.fail_main = False
             raise RuntimeError("Temporary provider failure")
-        return Turn({"role": "assistant", "content": "Recorded response"}, "fixture", None, "stop")
+        prompt = fixture_prompt_tokens(messages, schemas)
+        return Turn({"role": "assistant", "content": "Recorded response"}, "fixture",
+                    {"prompt_tokens": prompt, "completion_tokens": 6, "total_tokens": prompt + 6}, "stop")
 
 
 def config(store, *, request_view=None):
@@ -216,16 +221,16 @@ async def test_user_text_with_summary_prefix_is_still_current_human_input():
 
 
 @pytest.mark.asyncio
-async def test_oversized_latest_input_reports_size_instead_of_summarizing_it():
-    messages = initial_history() + [{"role": "user", "content": "CURRENT DIRECTION " * 1000}]
+async def test_oversized_latest_input_is_preserved_after_provider_rejection():
+    current = {"role": "user", "content": "CURRENT DIRECTION " * 1000}
+    messages = [{"role": "system", "content": "Pinned"}, current]
     original = deepcopy(messages)
 
     async def unexpected(text):
-        pytest.fail("The oversized current direction must not be summarized")
+        pytest.fail("The latest direction must not be summarized")
 
-    with pytest.raises(ContextError, match="latest user input"):
-        await ContextManager().prepare(messages, 2048, unexpected)
-    assert messages == original
+    prepared, budget = await ContextManager().prepare(messages, 2048, unexpected, overflow=True)
+    assert prepared == original and messages == original and not budget["compacted"]
 
 
 @pytest.mark.asyncio
@@ -308,8 +313,8 @@ async def test_context_window_retry_reuses_completed_compaction(store):
     client.refresh_window = True
     await ConversationEngine(store, client).run_turn(config(store))
     assert len(client.requests) == 2
-    # A rejected context window receives more headroom on the second request.
-    # The original user direction survives any additional compaction.
+    # A rejected context window triggers compaction before retrying.
+    # The original user direction survives compaction.
     assert client.requests[0][-1] == client.requests[1][-1]
     requests = await store.query("SELECT input FROM requests ORDER BY created,rowid")
     generation_inputs = [json.loads(row["input"]) for row in requests
@@ -524,4 +529,5 @@ async def test_context_accounting_ignores_reasoning_not_sent_on_wire(store):
     assert all("reasoning_content" not in message for message in prepared)
     prepared_with_reasoning, budget_with_reasoning = await engine.prepare_context(
         config(store), ModelProfile(model="fixture", round_trip_reasoning=True), history, 0, 0)
-    assert budget_with_reasoning["compacted"]
+    assert not budget_with_reasoning["compacted"]
+    assert prepared_with_reasoning[1]["reasoning_content"] == history[1]["reasoning_content"]

@@ -66,6 +66,7 @@ async def test_sdk_preserves_provider_parameters_reasoning_and_tools(round_trip)
     payload = json.loads(request.content)
     assert payload["model"] == "selected" and payload["stream"] is True
     assert payload["tools"] == tool_specs
+    assert payload["stream_options"]["include_usage"] is True
     assert all(payload[key] == value for key, value in options.items())
     assert ("reasoning_content" in payload["messages"][0]) is round_trip
     assert messages[0]["reasoning_content"] == "Private history"

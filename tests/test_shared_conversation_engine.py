@@ -1049,9 +1049,9 @@ async def test_context_budget_includes_exposed_tool_definitions(store):
     assert result["status"] == "completed"
     request = (await store.query("SELECT * FROM requests WHERE status='completed' ORDER BY created,rowid"))[-1]
     payload = decode(request["input"])
-    from conftest import fixture_prompt_tokens
-    assert payload["budget"]["input_tokens"] == fixture_prompt_tokens(payload["messages"], payload["tools"])
-    assert payload["budget"]["input_tokens"] > fixture_prompt_tokens(payload["messages"])
+    assert payload["tools"] == manager.schemas()
+    assert decode(request["usage"]) == {"total_tokens": 10}
+    assert payload["budget"]["last_total_tokens"] is None
 
 
 

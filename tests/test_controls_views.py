@@ -109,7 +109,7 @@ async def test_context_compaction_recompresses_prior_summary():
     prepared,meta=await manager.prepare(messages,context_window,summarize)
     assert meta['compacted']
     assert len(calls) > 0  # Exact watermarks, not a requirement to re-summarize summaries.
-    assert fixture_prompt_tokens(prepared) <= context_window * 8 // 10
+    assert fixture_prompt_tokens(prepared) < fixture_prompt_tokens(messages)
 
 
 @pytest.mark.asyncio
