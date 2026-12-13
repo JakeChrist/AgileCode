@@ -162,6 +162,7 @@ class OpenAICompatibleClient:
         self._context_windows: dict[tuple[str, str, str | None], int] = {}
         self._context_window_tasks: dict[tuple[str, str, str | None], asyncio.Task[int]] = {}
         self._generation_rates: set[GenerationRate] = set()
+        self._last_generation = None
         self._llamacpp_models = set()
 
     @staticmethod
@@ -390,7 +391,10 @@ class OpenAICompatibleClient:
         return resolved
 
     def generation_rate(self) -> dict:
-        return combined_generation_rate(self._generation_rates)
+        result = combined_generation_rate(self._generation_rates)
+        if self._last_generation is not None:
+            result["last"] = self._last_generation
+        return result
 
     @staticmethod
     def _wire_messages(profile, messages):
@@ -434,6 +438,7 @@ class OpenAICompatibleClient:
                     completion = await response.json()
                     received = True
                     chunks = assembler.feed(completion)
+                    meter.observe(completion, chunks)
                     for kind, value in chunks:
                         if on_delta:
                             on_delta(kind, value)
@@ -447,7 +452,9 @@ class OpenAICompatibleClient:
                         for kind, value in events:
                             if on_delta:
                                 on_delta(kind, value)
-                return assembler.finish()
+                turn = assembler.finish()
+                self._last_generation = meter.completed(turn.usage)
+                return turn
             # Cancelling a request closes its stream; incomplete model output
             # never becomes an executable tool call.
         except APIStatusError as exc:

@@ -37,3 +37,35 @@ def test_provider_generation_speed_and_expiration():
     second.observe({"stats": {"tokens_per_second": 42.0}}, [], now=1)
     assert combined_generation_rate([first, second], now=2) == {"tokens_per_second": 127.5, "active": 2}
     assert combined_generation_rate([first, second], now=4)["tokens_per_second"] is None
+
+
+
+def test_completed_request_uses_final_actual_token_count(monkeypatch):
+    monkeypatch.setattr("agilecode.adapters.generation_rate.monotonic", lambda: 100)
+    meter = GenerationRate()
+    meter.observe({}, [("text", "First chunk")], now=102)
+    meter.observe({}, [("text", "Next chunk")], now=103)
+    assert meter.sample(103) is None
+    usage = {"prompt_tokens": 200, "completion_tokens": 80, "total_tokens": 280}
+    assert meter.completed(usage, now=104) == {
+        "completion_tokens": 80, "total_tokens": 280,
+        "tokens_per_second": 20.0, "source": "request",
+    }
+
+
+def test_completed_request_prefers_provider_final_timing(monkeypatch):
+    monkeypatch.setattr("agilecode.adapters.generation_rate.monotonic", lambda: 100)
+    meter = GenerationRate()
+    meter.observe({"choices": [{"finish_reason": "stop"}],
+                   "timings": {"predicted_per_second": 110.0}}, [], now=103)
+    meter.observe({"choices": [], "usage": {"completion_tokens": 100}}, [], now=104)
+    assert meter.completed({"prompt_tokens": 500, "completion_tokens": 100}, now=104) == {
+        "completion_tokens": 100, "total_tokens": 600,
+        "tokens_per_second": 110.0, "source": "provider",
+    }
+
+
+def test_completed_request_without_usage_does_not_invent_count():
+    meter = GenerationRate()
+    meter.observe({}, [("text", "any amount of text")])
+    assert meter.completed(None) is None

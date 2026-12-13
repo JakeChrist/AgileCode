@@ -318,9 +318,49 @@ async def test_live_generation_rate_is_cleared_on_completion_or_cancellation(mon
             {"tokens_per_second": None, "active": 1},
             {"tokens_per_second": 8, "active": 1},
         ]
-        assert client.generation_rate() == {"tokens_per_second": None, "active": 0}
+        completed = client.generation_rate()
+        assert completed["tokens_per_second"] is None and completed["active"] == 0
+        if cancel:
+            assert "last" not in completed
+        else:
+            assert completed["last"] == {
+                "completion_tokens": 11, "total_tokens": 21,
+                "tokens_per_second": 5.5, "source": "request",
+            }
     finally:
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        await client.close()
+
+
+
+async def test_final_only_stream_usage_is_available_after_completion(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("agilecode.adapters.generation_rate.monotonic", lambda: clock[0])
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for timestamp, chunk in [
+                (102, {"choices": [{"delta": {"content": "Some text"}}]}),
+                (103, {"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+                (104, {"choices": [], "usage": {
+                    "prompt_tokens": 1200, "completion_tokens": 160, "total_tokens": 1360}}),
+            ]:
+                clock[0] = timestamp
+                yield ("data: " + json.dumps(chunk) + "\n\n").encode()
+            yield b"data: [DONE]\n\n"
+
+    client = OpenAICompatibleClient(httpx.MockTransport(
+        lambda request: httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=Stream())
+    ))
+    try:
+        turn = await client.stream(ModelProfile(base_url="http://fixture/v1", model="loaded"), [], [])
+        assert turn.usage["completion_tokens"] == 160
+        assert client.generation_rate() == {
+            "tokens_per_second": None, "active": 0,
+            "last": {"completion_tokens": 160, "total_tokens": 1360,
+                     "tokens_per_second": 40.0, "source": "request"},
+        }
+    finally:
         await client.close()

@@ -208,5 +208,9 @@ If the provider does not return usage, compression is driven by explicit
 context-overflow responses rather than estimates.
 
 Generation speed uses actual streamed provider counters or timing statistics.
-The board reports unavailable when the provider does not expose live statistics
-for the active requests. It never converts text length into tokens.
+When a provider returns usage only at completion, the board retains the last
+request's output and total token counts. It displays provider-reported final
+generation speed when available, otherwise actual output tokens divided by the
+observed entire request duration (explicitly labeled as including prompt
+processing). This is not a live decode-rate measurement. No text length is
+converted into tokens.

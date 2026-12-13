@@ -1,4 +1,4 @@
-"""Live throughput from actual provider token counters or generation timings."""
+"""Throughput from actual provider token counters or generation timings."""
 from collections import deque
 from math import isfinite
 from time import monotonic
@@ -37,6 +37,8 @@ class GenerationRate:
         self._reported = deque()
         self._source = None
         self._timing = None
+        self._started = monotonic()
+        self._final_provider_rate = None
 
     def observe(self, chunk, events, *, now=None):
         now = monotonic() if now is None else now
@@ -45,6 +47,8 @@ class GenerationRate:
             speed = data.get(field) if isinstance(data, dict) else None
             if type(speed) in (int, float) and isfinite(speed) and speed > 0:
                 self._timing = (now, float(speed))
+                if any(choice.get("finish_reason") for choice in chunk.get("choices", [])) or chunk.get("usage"):
+                    self._final_provider_rate = float(speed)
                 return
 
         for source, field in (("usage", "completion_tokens"), ("timings", "predicted_n")):
@@ -63,6 +67,34 @@ class GenerationRate:
         if any(kind in {"text", "reasoning", "tool_delta"} for kind, _ in events):
             self._reported.clear()
             self._timing = None
+
+    def completed(self, usage, *, now=None):
+        """Retain completed-request usage and a separately identified rate.
+
+        The ordinary OpenAI-compatible API may send actual token counts only
+        in the final chunk. If it supplies no generation timing, measure the
+        whole request's elapsed time, including prompt processing. Do not
+        describe that wall-clock rate as the provider's decode speed.
+        """
+        now = monotonic() if now is None else now
+        usage = usage if isinstance(usage, dict) else {}
+        count = usage.get("completion_tokens")
+        if type(count) is not int or count < 0:
+            count = None
+        total = usage.get("total_tokens")
+        if type(total) is not int or total < 0:
+            prompt = usage.get("prompt_tokens")
+            total = prompt + count if type(prompt) is int and prompt >= 0 and count is not None else None
+        speed = self._final_provider_rate
+        source = "provider" if speed is not None else None
+        elapsed = now - self._started
+        if speed is None and count is not None and elapsed > 0:
+            speed = count / elapsed
+            source = "request"
+        if count is None and total is None and speed is None:
+            return None
+        return {"completion_tokens": count, "total_tokens": total,
+                "tokens_per_second": speed, "source": source}
 
     def sample(self, now):
         if self._timing is not None and now - self._timing[0] < _WINDOW:
