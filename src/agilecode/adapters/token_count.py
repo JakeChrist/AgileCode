@@ -6,6 +6,7 @@ characters or bytes, load a model, or generate a probe completion.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from urllib.parse import quote, urlsplit
 
@@ -118,20 +119,40 @@ async def lmstudio_count(profile, instance, messages, tools, *, api_token=None):
         raise TokenCountingError("The lmstudio Python SDK is required for native LM Studio token counting. "
                                  "Install AgileCode's declared dependencies.") from None
 
+    stage = "creating the SDK client"
+
     async def count():
-        # Explicit address/credential, no default-server discovery or model()
-        # call: model() can load models, which is not authorized by token counting.
-        async with AsyncClient(api_host=parsed.netloc, api_token=api_token) as client:
+        nonlocal stage
+        # SDK 1.5.0 accepts api_host but not api_token, even when None.
+        # Only pass a credential when configured and supported. Never silently
+        # drop a configured credential or fall back to an unauthenticated call.
+        kwargs = {"api_host": parsed.netloc}
+        if api_token:
+            if "api_token" not in inspect.signature(AsyncClient).parameters:
+                raise TokenCountingError(
+                    "The installed LM Studio SDK does not support the configured API token. "
+                    "Use an SDK release with authenticated client support.")
+            kwargs["api_token"] = api_token
+        # Explicit address, no default-server discovery and no model() call:
+        # model() can load a model, which token counting must never do.
+        client = AsyncClient(**kwargs)
+        stage = "connecting to the existing LM Studio server"
+        async with client:
+            stage = "listing loaded model instances"
             loaded = await client.llm.list_loaded()
             handle = next((item for item in loaded if item.identifier == instance), None)
             if handle is None:
-                raise TokenCountingError("The selected LM Studio model instance is no longer loaded.")
+                raise TokenCountingError("The selected LM Studio model instance is no longer loaded. "
+                                         "Token counting will not load a model.")
+            stage = "applying the loaded model's prompt template"
             formatted = await handle.apply_prompt_template(
                 history, opts={"toolDefinitions": list(tools)} if tools else {})
+            stage = "counting the formatted prompt tokens"
             result = await handle.count_tokens(formatted)
             if type(result) is not int or result < 0:
                 raise TokenCountingError("LM Studio did not return a valid token count.")
-            return result
+            stage = "closing the SDK connection"
+        return result
 
     try:
         async with asyncio.timeout(profile.timeout_seconds):
@@ -139,9 +160,17 @@ async def lmstudio_count(profile, instance, messages, tools, *, api_token=None):
     except TokenCountingError:
         raise
     except Exception as exc:
-        # SDK exception bodies may contain task data or credentials.
-        raise TokenCountingError(f"LM Studio native token counting failed ({type(exc).__name__}). "
-                                 "Check that the selected model is loaded and the local SDK API is available.") from None
+        # Identify the failing operation. Only include concise local Python API
+        # errors, not arbitrary server response bodies that may echo task data.
+        detail = ""
+        if isinstance(exc, (TypeError, ValueError, AttributeError)):
+            reason = str(exc)
+            if api_token:
+                reason = reason.replace(api_token, "[REDACTED]")
+            detail = ": " + reason[:500]
+        raise TokenCountingError(
+            f"LM Studio native token counting failed while {stage} "
+            f"({type(exc).__name__}{detail}).") from None
 
 
 class PromptTokenCounter:

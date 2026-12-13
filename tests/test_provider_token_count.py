@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from agilecode.adapters.model import ModelError, OpenAICompatibleClient
-from agilecode.adapters.token_count import native_history, native_instance, TokenCountingError
+from agilecode.adapters.token_count import lmstudio_count, native_history, native_instance, TokenCountingError
 from agilecode.core.context import ContextManager
 from agilecode.core.types import ModelProfile
 
@@ -115,8 +115,9 @@ async def test_lmstudio_uses_loaded_instance_and_native_template_without_generat
             return 113
 
     class Client:
-        def __init__(self, api_host, api_token):
-            assert api_host == "fixture:1234" and api_token is None
+        # Match the released SDK 1.5.0 constructor, not the development API.
+        def __init__(self, api_host=None):
+            assert api_host == "fixture:1234"
             self.llm = self
         async def __aenter__(self):
             return self
@@ -228,3 +229,82 @@ async def test_success_status_with_no_count_and_no_exact_fallback_still_fails():
                 [{"role": "user", "content": "abc"}], [])
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("supports_auth", [False, True])
+async def test_lmstudio_client_auth_compatibility(monkeypatch, supports_auth):
+    import sys
+
+    class Handle:
+        identifier = "loaded"
+
+        async def apply_prompt_template(self, history, opts):
+            return "formatted"
+
+        async def count_tokens(self, formatted):
+            return 29
+
+    opened = []
+
+    class LegacyClient:
+        def __init__(self, api_host=None):
+            opened.append((api_host, None))
+            self.llm = self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def list_loaded(self):
+            return [Handle()]
+
+    class AuthClient(LegacyClient):
+        def __init__(self, api_host=None, api_token=None):
+            super().__init__(api_host)
+            opened[-1] = (api_host, api_token)
+
+    monkeypatch.setitem(sys.modules, "lmstudio", SimpleNamespace(
+        AsyncClient=AuthClient if supports_auth else LegacyClient))
+    profile = ModelProfile(base_url="http://fixture:1234/v1", model="loaded")
+    messages = [{"role": "user", "content": "hello"}]
+    assert await lmstudio_count(profile, "loaded", messages, []) == 29
+    assert opened == [("fixture:1234", None)]
+    if supports_auth:
+        assert await lmstudio_count(profile, "loaded", messages, [], api_token="test-key") == 29
+        assert opened[-1] == ("fixture:1234", "test-key")
+    else:
+        with pytest.raises(TokenCountingError, match="does not support the configured API token"):
+            await lmstudio_count(profile, "loaded", messages, [], api_token="test-key")
+        assert opened == [("fixture:1234", None)]
+
+
+@pytest.mark.asyncio
+async def test_lmstudio_native_error_identifies_failing_operation(monkeypatch):
+    import sys
+
+    class Handle:
+        identifier = "loaded"
+
+        async def apply_prompt_template(self, history, opts):
+            raise TypeError("unsupported template argument")
+
+    class Client:
+        def __init__(self, api_host=None):
+            self.llm = self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def list_loaded(self):
+            return [Handle()]
+
+    monkeypatch.setitem(sys.modules, "lmstudio", SimpleNamespace(AsyncClient=Client))
+    profile = ModelProfile(base_url="http://fixture:1234/v1", model="loaded")
+    with pytest.raises(TokenCountingError, match="applying the loaded model's prompt template.*unsupported template argument"):
+        await lmstudio_count(profile, "loaded", [{"role": "user", "content": "hello"}], [])
