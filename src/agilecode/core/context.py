@@ -302,6 +302,7 @@ class ContextManager:
                       count_tokens: Callable[[list[dict]], Awaitable[int]],
                       count_summary_tokens: Callable[[str, int], Awaitable[int]],
                       continuation: str | None = None,
+                      protect_last_exchange: bool = False,
                       on_summary_attempt: Callable[[dict], Awaitable[None]] | None = None
                       ) -> tuple[list[dict], dict]:
         trigger, target = self._limits(context_window)
@@ -322,6 +323,8 @@ class ContextManager:
                             and (continuation is None or group[0].get("content") != continuation)), None)
         protected = {id(group) for group in groups
                      if group[0].get("role") in {"system", "developer"} or group is latest_user}
+        if protect_last_exchange and groups:
+            protected.add(id(groups[-1]))
         summary_prefix = self.summary_prefix
 
         def metadata():
@@ -404,7 +407,7 @@ class ContextManager:
             input_bytes = len(source.encode("utf-8"))
             # This is guidance to the summarizer, not a provider output limit.
             # The candidate request is always re-counted after the summary.
-            target_tokens = max(1, (size - reduced) // 2)
+            target_tokens = max(1, min((size - reduced) // 2, max(1, target - reduced)))
             async def count_summary(text):
                 return await count_summary_tokens(text, target_tokens)
 

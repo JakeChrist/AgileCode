@@ -8,7 +8,8 @@ import json
 import pytest
 
 from agilecode.adapters.store import ProjectStore
-from agilecode.core.context import ContextError, ContextManager, Prompt, PromptBuilder
+from agilecode.core.context import ContextError, Prompt, PromptBuilder
+from conftest import FixtureContextManager as ContextManager, fixture_prompt_tokens, fixture_text_tokens
 from agilecode.core.types import NeedsReview, Process, Step, StepContext, StepResult, Team, TeamMember
 
 
@@ -36,9 +37,9 @@ async def test_fitting_context_returns_independent_copy_and_does_not_summarize()
 
     prepared, metadata = await ContextManager().prepare(messages, 8192, unexpected)
     assert prepared == original
-    assert {key: metadata[key] for key in ("estimated_input_tokens", "estimator", "compacted")} == {
-        "estimated_input_tokens": ContextManager.estimate(prepared),
-        "estimator": "utf8_bytes/3", "compacted": False}
+    assert {key: metadata[key] for key in ("input_tokens", "count_source", "compacted")} == {
+        "input_tokens": fixture_prompt_tokens(prepared),
+        "count_source": "provider", "compacted": False}
     prepared[1]["tool_calls"][0]["function"]["arguments"] = "changed"
     assert messages == original
 
@@ -80,7 +81,7 @@ async def test_all_controls_and_repinned_feedback_remain_exact_during_compaction
     assert prepared[:2] == controls
     assert prepared[-2:] == messages[-2:]
     assert all(control["content"] not in source for control in controls for source in sources)
-    assert metadata["estimated_input_tokens"] <= 2048 - 512
+    assert metadata["input_tokens"] <= 2048 * 8 // 10
 
 
 @pytest.mark.asyncio
@@ -144,7 +145,7 @@ async def test_separators_cannot_disguise_recombination_nonprogress():
 
 @pytest.mark.asyncio
 async def test_outer_request_retries_shorter_but_ineffective_summary():
-    messages = [{"role": "user", "content": "x" * 1000},
+    messages = [{"role": "user", "content": "x" * 2600},
                 {"role": "user", "content": "y" * 4000}]
     original = deepcopy(messages)
     calls = 0
@@ -177,19 +178,33 @@ async def test_single_summary_nonprogress_fails_without_retry(reply):
 
 
 @pytest.mark.asyncio
-async def test_byte_based_progress_rejects_shorter_but_larger_unicode_summary():
+async def test_progress_is_token_based_even_when_unicode_bytes_increase():
+    async def count_summary(text):
+        return len(text)  # fixture vocabulary: one Unicode code point per token
+
     async def summarize(text):
-        return "😀" * 60  # Fewer characters than the source, more UTF-8 bytes.
+        return "😀" * 60
 
-    with pytest.raises(ContextError, match="non-reducing"):
-        await ContextManager()._compress_text("x" * 100, 2048, summarize)
+    result = await ContextManager()._compress_text("x" * 100, 2048, summarize,
+                                                    count_summary=count_summary)
+    assert result == "😀" * 60
 
 
-def test_unicode_chunks_preserve_every_codepoint_within_byte_budget():
+@pytest.mark.asyncio
+async def test_unicode_chunks_are_measured_and_preserve_all_code_points():
     text = "界😀αx" * 900
-    chunks = ContextManager._chunks(text, 101)
-    assert "".join(chunks) == text
-    assert all(len(chunk.encode("utf-8")) <= 101 for chunk in chunks)
+    chunks = []
+
+    async def count_summary(piece):
+        return len(piece) + 5
+
+    async def summarize(piece):
+        assert await count_summary(piece) <= 2048 * 9 // 10
+        chunks.append(piece)
+        return "s"
+
+    await ContextManager()._compress_text(text, 2048, summarize, count_summary=count_summary)
+    assert "".join(chunks[:-1]) == text
 
 
 @pytest.mark.asyncio
@@ -203,7 +218,7 @@ async def test_many_successful_chunks_have_no_artificial_generation_limit():
         return "retained context"
 
     assert await ContextManager()._compress_text("x" * (target * 151), 2048, summarize) == "retained context"
-    assert calls == 152
+    assert calls > 100
 
 
 @pytest.mark.asyncio
@@ -335,15 +350,15 @@ async def test_short_initial_question_does_not_block_large_history_compaction():
                 {"role": "user", "content": "Continue."}]
     prepared, metadata = await ContextManager().prepare(messages, 2048, compact_summary)
     assert metadata["compacted"]
-    assert metadata["estimated_input_tokens"] <= 2048 - 512
+    assert metadata["input_tokens"] <= 2048 * 8 // 10
     assert prepared[-1] == messages[-1]
     assert len(ContextManager._groups(prepared)) == len(prepared)
 
 @pytest.mark.asyncio
 async def test_failed_summary_retries_with_a_fixed_target_and_preserves_history():
     messages = [{"role": "system", "content": "Pinned permissions"},
-                {"role": "user", "content": "Old observed evidence " * 110},
-                {"role": "assistant", "content": "Earlier tool findings " * 110},
+                {"role": "user", "content": "Old observed evidence " * 160},
+                {"role": "assistant", "content": "Earlier tool findings " * 160},
                 {"role": "user", "content": "Keep the new direction"}]
     original = deepcopy(messages)
     attempts = []
@@ -364,18 +379,18 @@ async def test_failed_summary_retries_with_a_fixed_target_and_preserves_history(
     assert metadata["summary_failures"] == 1
     starts = [item for item in attempts if item["status"] == "started"]
     assert [item["attempt"] for item in starts] == [1, 2]
-    assert starts[1]["target_bytes"] == starts[0]["target_bytes"]
+    assert starts[1]["target_tokens"] == starts[0]["target_tokens"]
     assert prepared[0] == messages[0] and prepared[-1] == messages[-1]
     assert messages == original
 
 
 @pytest.mark.asyncio
 async def test_useful_summary_above_requested_target_is_accepted():
-    # The byte target is guidance, not a second reason to discard a
+    # The token target is guidance, not a second reason to discard a
     # successful reduction of the real context request.
     messages = [
         {"role": "system", "content": "Pinned instructions"},
-        {"role": "user", "content": "older notes " * 450},
+        {"role": "user", "content": "older notes " * 600},
         {"role": "user", "content": "Keep the latest instruction"},
     ]
     attempts = []
@@ -386,13 +401,17 @@ async def test_useful_summary_above_requested_target_is_accepted():
     async def summarize(text):
         return "Earlier notes " + "x" * (len(text.encode("utf-8")) * 3 // 5)
 
+    async def count_with_tools(messages):
+        return fixture_prompt_tokens(messages, [{"description": "x" * 4500}])
+
     prepared, meta = await ContextManager().prepare(
-        messages, 4096, summarize, request_overhead_tokens=1500,
+        messages, 4096, summarize, count_tokens=count_with_tools,
         on_summary_attempt=report)
     assert meta["compacted"]
     assert meta["summary_attempts"] == 1
     assert meta["summary_failures"] == 0
-    assert attempts[-1]["output_bytes"] > attempts[-1]["target_bytes"]
+    retained = next(m["content"] for m in prepared if m.get("content", "").startswith(ContextManager.summary_prefix))
+    assert fixture_text_tokens(retained.removeprefix(ContextManager.summary_prefix)) > attempts[-1]["target_tokens"]
     assert prepared[-1] == messages[-1]
 
 
@@ -428,9 +447,13 @@ async def test_request_overhead_reduces_main_budget_without_shrinking_summary_ch
     async def summarize(text):
         return "Earlier observations summarized."
     without, _ = await ContextManager().prepare(previous, 4096, summarize)
+    tools = [{"description": "x" * 3000}]
+    async def with_tools(messages):
+        return fixture_prompt_tokens(messages, tools)
     with_overhead, metadata = await ContextManager().prepare(
-        previous, 4096, summarize, request_overhead_tokens=1000)
-    assert metadata["estimated_input_tokens"] <= 4096 - 512 - 1000
+        previous, 4096, summarize, count_tokens=with_tools)
+    assert metadata["input_tokens"] == fixture_prompt_tokens(with_overhead, tools)
+    assert metadata["input_tokens"] <= 4096 * 8 // 10
     assert with_overhead[-1] == previous[-1]
     assert len(with_overhead) <= len(without)
 

@@ -674,10 +674,15 @@ class ConversationEngine:
                                      message="Context summarization completed; work continues.")
                     summary_problem = False
 
+        protect_last_exchange = False
+        if include_rendered_slides:
+            from .presentation_tools import attach_rendered_slides
+            with_images = await attach_rendered_slides(self.store, config.session_id, working_history)
+            protect_last_exchange = len(with_images) != len(working_history)
         prepared, budget = await self.context.prepare(
             working_history, window, summarize, continuation=config.continuation,
             count_tokens=count, count_summary_tokens=count_summary,
-            on_summary_attempt=on_summary_attempt)
+            protect_last_exchange=protect_last_exchange, on_summary_attempt=on_summary_attempt)
         budget["provider_context_rejections"] = context_rejections
         await self._check(config)
         if retain and budget.get("compacted"):

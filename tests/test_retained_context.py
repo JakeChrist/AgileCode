@@ -9,7 +9,8 @@ import pytest
 
 from agilecode.adapters.model import ContextWindowChanged, Turn
 from agilecode.adapters.store import ProjectStore, encode
-from agilecode.core.context import ContextError, ContextManager
+from agilecode.core.context import ContextError
+from conftest import FixtureContextManager as ContextManager
 from agilecode.core.tools import Tool, ToolManager
 from agilecode.core.types import Events, ModelProfile, Settings
 from agilecode.runtime.conversation import ConversationConfig, ConversationEngine
@@ -314,7 +315,7 @@ async def test_context_window_retry_reuses_completed_compaction(store):
     generation_inputs = [json.loads(row["input"]) for row in requests
                          if json.loads(row["input"])["purpose"] == "conversation"]
     assert len(generation_inputs) == 2
-    assert generation_inputs[1]["budget"]["context_correction_reserve"] > 0
+    assert generation_inputs[1]["budget"]["provider_context_rejections"] == 1
 
 
 @pytest.mark.asyncio

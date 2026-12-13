@@ -7,6 +7,55 @@ from pathlib import Path
 import pytest
 from agilecode.adapters.model import Turn
 from agilecode.core.types import ModelProfile
+from agilecode.core.context import ContextManager
+
+
+def fixture_text_tokens(text):
+    # A synthetic tokenizer whose vocabulary is groups of up to three Unicode
+    # code points. These are deterministic fixture tokens, not real-model estimates.
+    return len(re.findall(r'[\s\S]{1,3}', text))
+
+
+def fixture_prompt_tokens(messages, tools=()):
+    return fixture_text_tokens(json.dumps({"messages": messages, "tools": list(tools)}, ensure_ascii=False))
+
+
+async def fixture_count(messages):
+    return fixture_prompt_tokens(messages)
+
+
+async def fixture_summary_count(text, target=1):
+    return fixture_prompt_tokens([{"role": "system", "content": f"Summarize in {target} tokens."},
+                                  {"role": "user", "content": text}])
+
+
+class FixtureContextManager(ContextManager):
+    async def prepare(self, messages, context_window, summarize, **kwargs):
+        kwargs.setdefault("count_tokens", fixture_count)
+        kwargs.setdefault("count_summary_tokens", fixture_summary_count)
+        return await super().prepare(messages, context_window, summarize, **kwargs)
+
+    async def _compress_text(self, text, context_window, summarize, **kwargs):
+        kwargs.setdefault("count_summary", fixture_summary_count)
+        return await super()._compress_text(text, context_window, summarize, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _token_count_for_scripted_test_clients(monkeypatch):
+    # Only test doubles receive this deliberately synthetic tokenizer. The
+    # production adapter, including MockTransport tests, always uses real API paths.
+    from agilecode.adapters.model import OpenAICompatibleClient
+    from agilecode.runtime.conversation import ConversationEngine
+    original = ConversationEngine.__init__
+
+    def initialize(self, store, client, context_manager=None):
+        if not isinstance(client, OpenAICompatibleClient) and not callable(getattr(client, "count_prompt_tokens", None)):
+            async def count(profile, messages, tools):
+                return fixture_prompt_tokens(messages, tools)
+            monkeypatch.setattr(client, "count_prompt_tokens", count, raising=False)
+        original(self, store, client, context_manager)
+
+    monkeypatch.setattr(ConversationEngine, "__init__", initialize)
 
 
 def git(root: Path, *args):
@@ -37,6 +86,8 @@ class ScriptClient:
     async def resolve(self, profile):
         return profile.model_copy(update={"model": "fixture-model"})
     async def context_window(self, profile): return 32768
+    async def count_prompt_tokens(self, profile, messages, tools):
+        return fixture_prompt_tokens(messages, tools)
     async def close(self): pass
     async def models(self, profile): return [{"id":"fixture-model"}]
 

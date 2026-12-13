@@ -1049,10 +1049,9 @@ async def test_context_budget_includes_exposed_tool_definitions(store):
     assert result["status"] == "completed"
     request = (await store.query("SELECT * FROM requests WHERE status='completed' ORDER BY created,rowid"))[-1]
     payload = decode(request["input"])
-    assert payload["budget"]["tool_schema_estimate"] > 0
-    assert payload["budget"]["estimated_complete_request_tokens"] == (
-        payload["budget"]["estimated_input_tokens"] + payload["budget"]["tool_schema_estimate"]
-    )
+    from conftest import fixture_prompt_tokens
+    assert payload["budget"]["input_tokens"] == fixture_prompt_tokens(payload["messages"], payload["tools"])
+    assert payload["budget"]["input_tokens"] > fixture_prompt_tokens(payload["messages"])
 
 
 
