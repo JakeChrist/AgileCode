@@ -1215,29 +1215,8 @@ ApplicationWindow {
                         Text { width: parent.width; text: root.defaultProviderEntry() ? (root.defaultProviderEntry().name + (root.defaultProviderEntry().profile.model ? " · " + root.defaultProviderEntry().profile.model : "")) : "Not configured"; wrapMode: Text.WordWrap; maximumLineCount: 2; font.pixelSize: 12; color: root.ink }
                         Text {
                             id: generationRateLabel; objectName: "generationRateLabel"
-                            width: parent.width
-                            wrapMode: Text.WordWrap
-                            visible: root.generationRate.active > 0 || !!root.generationRate.last || typeof root.generationRate.tokens_per_second === "number"
-                            text: {
-                                var live = root.generationRate.tokens_per_second;
-                                var last = root.generationRate.last;
-                                if (typeof live === "number")
-                                    return "Total: " + live.toFixed(1) + " tok/s";
-                                if (last) {
-                                    var lines = [];
-                                    if (typeof last.tokens_per_second === "number")
-                                        lines.push((last.source === "provider" ? "Last generation: " : "Last request: ")
-                                                   + last.tokens_per_second.toFixed(1) + " tok/s"
-                                                   + (last.source === "request" ? " (incl. prompt)" : ""));
-                                    if (typeof last.completion_tokens === "number")
-                                        lines.push("Last output: " + last.completion_tokens + " tokens");
-                                    if (typeof last.total_tokens === "number")
-                                        lines.push("Last total: " + last.total_tokens + " tokens");
-                                    if (lines.length)
-                                        return lines.join("\n");
-                                }
-                                return root.generationRate.active > 0 ? "Waiting for token usage" : "";
-                            }
+                            visible: root.generationRate.active > 0 || typeof root.generationRate.tokens_per_second === "number"
+                            text: typeof root.generationRate.tokens_per_second === "number" ? "Total: " + root.generationRate.tokens_per_second.toFixed(1) + " tok/s" : "Token rate unavailable"
                             font.pixelSize: 12; color: root.dark ? "#9bddc3" : "#24694e"
                         }
                         Text { text: "Independent ticket worktrees"; font.pixelSize: 10; color: root.muted }
