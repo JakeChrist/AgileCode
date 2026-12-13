@@ -319,6 +319,7 @@ class Settings(DataModel):
     tool_rules: dict[str, Literal["allow", "ask", "deny"]] = Field(default_factory=dict)
     command_rules: list[CommandRule] = Field(default_factory=list)
     merge_on_completion: bool = False
+    enforce_dependencies: bool = True
     remove_worktree_after_merge: bool = True
     remove_checkpoints_after_merge: bool = True
     delete_branch_after_merge: bool = False

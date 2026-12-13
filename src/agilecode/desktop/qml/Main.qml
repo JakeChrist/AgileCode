@@ -566,6 +566,7 @@ ApplicationWindow {
         updated.python_interpreter = pythonInterpreterField.text.trim() || "python3";
         updated.setup_commands = setupCommandsField.text.split("\n").filter(function(t) { return t.trim().length > 0; });
         updated.autonomy = autonomySwitch.checked ? "full" : "restricted";
+        updated.enforce_dependencies = enforceDependenciesSwitch.checked;
         updated.merge_on_completion = mergeSwitch.checked; updated.theme = lightSwitch.checked ? "light" : "dark";
         updated.open_reasoning_by_default = reasoningOpenSwitch.checked;
         updated.open_tools_by_default = toolsOpenCheckBox.checked;
@@ -743,6 +744,7 @@ ApplicationWindow {
         shellTimeoutField.text = settings.shell_command_timeout_seconds === null || settings.shell_command_timeout_seconds === undefined ? "" : String(settings.shell_command_timeout_seconds);
         correctionLimitField.text = settings.max_corrections === null || settings.max_corrections === undefined ? "" : String(settings.max_corrections);
         autonomySwitch.checked = settings.autonomy === "full"; mergeSwitch.checked = settings.merge_on_completion;
+        enforceDependenciesSwitch.checked = settings.enforce_dependencies !== false;
         commandRules.rules = JSON.parse(JSON.stringify(settings.command_rules || []));
         toolRulesText.text = JSON.stringify(settings.tool_rules || {}, null, 2);
         mcpServersText.text = JSON.stringify(settings.mcp_servers || [], null, 2);
@@ -2396,6 +2398,7 @@ ApplicationWindow {
                     Text { text: "Behavior (changes apply after Save settings)"; color: root.ink; font.pixelSize: 18; font.weight: Font.DemiBold }
                     StateSwitch { id: autonomySwitch; objectName: "autonomySwitch"; label: "Full tool autonomy"; modified: root.settingsEditorLoaded && checked !== (root.settingsEditorValues.autonomy === "full") }
                     Text { text: "Full autonomy applies to tool access. Explicit deny/ask command and tool rules still apply."; color: root.muted; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                    StateSwitch { id: enforceDependenciesSwitch; objectName: "enforceDependenciesSwitch"; modified: root.settingsEditorLoaded && checked !== (root.settingsEditorValues.enforce_dependencies !== false); label: "Require dependencies to be Done before starting or resuming tickets" }
                     StateSwitch { id: mergeSwitch; objectName: "mergeSwitch"; modified: root.settingsEditorLoaded && checked !== !!root.settingsEditorValues.merge_on_completion; label: "Merge on completion; otherwise hold the candidate for inspection" }
                     StateSwitch { id: reasoningOpenSwitch; objectName: "reasoningOpenSwitch"; modified: root.settingsEditorLoaded && checked !== !!root.settingsEditorValues.open_reasoning_by_default; label: "Open reasoning blocks by default" }
                     StateSwitch { id: toolsOpenCheckBox; objectName: "toolsOpenCheckBox"; modified: root.settingsEditorLoaded && checked !== !!root.settingsEditorValues.open_tools_by_default; label: "Open tool blocks by default" }

@@ -21,7 +21,14 @@ async def prerequisite_inputs(app, ticket_id, branch):
     for ticket in dependencies:
         label = f"Dependency {ticket['key']}"
         if ticket['state'] != 'Done':
-            raise Conflict(f"{label} is incomplete. Complete and integrate it before starting this ticket.")
+            if app.config.settings.enforce_dependencies:
+                raise Conflict(f"{label} is incomplete. Complete and integrate it before starting this ticket.")
+            inputs.append({'id': ticket['id'], 'key': ticket['key'], 'title': ticket['title'],
+                           'description': ticket['description'], 'run_id': None,
+                           'commit': None, 'integration_commit': None, 'files': [],
+                           'current_files': [], 'missing_files': [], 'deleted_files': [],
+                           'reference_note': f"{label} is {ticket['state']}; dependency enforcement is disabled. Its deliverables are not assumed available."})
+            continue
         # Done is the sole dependency criterion. Commit/file information is
         # useful context, not a second permission check or integration receipt.
         run = await app.queries.selected_run(ticket['id'])

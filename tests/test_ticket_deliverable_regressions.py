@@ -63,6 +63,36 @@ async def producer(app, *, integrate=True):
 
 
 @pytest.mark.asyncio
+async def test_dependency_enforcement_can_be_disabled_and_reenabled(repository, tmp_path):
+    app, client = await open_app(repository, tmp_path)
+    try:
+        source = await app.create_ticket("Unfinished dependency", "Not yet available.")
+        target = await app.create_ticket("Dependent", "__hold_consumer__")
+        await app.add_dependency(target["id"], source["id"])
+        await app.move_ticket(target["id"], "Ready")
+        with pytest.raises(AgileCodeError, match="Incomplete dependencies"):
+            await app.start_ticket(target["id"])
+        assert not await app.selected_run(target["id"])
+        await app.config.save(Settings(autonomy="full", enforce_dependencies=False))
+        run = await app.start_ticket(target["id"])
+        await asyncio.wait_for(client.consumer_started.wait(), 5)
+        assert run
+        context = " ".join(str(m.get("content", "")) for m in client.consumer_requests[-1])
+        assert "dependency enforcement is disabled" in context
+        await app.pause_run(target["id"])
+        await app.config.save(Settings(autonomy="full", enforce_dependencies=True))
+        with pytest.raises(AgileCodeError, match="incomplete"):
+            await app.resume_run(target["id"])
+        await app.config.save(Settings(autonomy="full", enforce_dependencies=False))
+        client.consumer_started.clear()
+        await app.resume_run(target["id"])
+        await asyncio.wait_for(client.consumer_started.wait(), 5)
+        assert (await app.selected_run(target["id"]))["id"] == run["id"]
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
 async def test_manual_done_without_output_satisfies_prerequisite(repository, tmp_path):
     app, client = await open_app(repository, tmp_path)
     try:

@@ -74,7 +74,7 @@ async def test_move_final_revision_cas_does_not_erase_concurrent_edit(repository
 
 
 @pytest.mark.asyncio
-async def test_board_commit_survives_dirty_base_execution_block(repository,tmp_path):
+async def test_dirty_original_checkout_does_not_block_execution(repository,tmp_path):
     app = Application(repository,tmp_path/'global',client=BlockingClient())
     await app.open(initialize=True)
     try:
@@ -83,11 +83,13 @@ async def test_board_commit_survives_dirty_base_execution_block(repository,tmp_p
         result = await app.move_ticket(ticket['id'],'In Progress',request_id='dirty-move')
         assert result['state'] == 'In Progress'
         assert result['movement']['board_committed']
-        assert result['movement']['execution'] == 'blocked'
-        assert 'uncommitted' in result['movement']['reason']
+        assert result['movement']['execution'] == 'started'
         again = await app.move_ticket(ticket['id'],'In Progress',request_id='dirty-move')
         assert again['movement'] == result['movement']
-        assert not await app.latest_run(ticket['id'])
+        run = await app.selected_run(ticket['id'])
+        assert run
+        assert (Path(run['workspace'])/'app.py').read_text() != (repository/'app.py').read_text()
+        assert (repository/'app.py').read_text() == 'dirty = True\n'
     finally:
         await app.close()
 

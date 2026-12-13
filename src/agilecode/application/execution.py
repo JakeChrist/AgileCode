@@ -626,11 +626,11 @@ class ExecutionOperations:
             if existing and not replace_existing:
                 return existing
             unmet = await self.store.query("SELECT t.key FROM tickets t JOIN dependencies d ON t.id=d.depends_on WHERE d.ticket_id=? AND t.state<>'Done'", (ticket_id,))
-            if unmet:
+            if unmet and self.config.settings.enforce_dependencies:
                 raise AgileCodeError('Incomplete dependencies: ' + ', '.join(t['key'] for t in unmet))
             branch, base = await self.git.branch(), await self.git.head()
-            if await self.git.dirty() and not allow_dirty_base:
-                raise AgileCodeError('The original checkout has uncommitted changes. Commit them, or explicitly start from committed HEAD; uncommitted changes are never copied into a ticket.')
+            # Worktrees always start from committed HEAD. Uncommitted changes
+            # in the original checkout are neither copied nor a dispatch blocker.
             team = ensure_commit_stage(await self.config.get_team(ticket['team_ref']), ticket['process_id'])
             identity = uid()
             ticket_branch = f"agilecode/{ticket['key']}/{identity[:8]}"
