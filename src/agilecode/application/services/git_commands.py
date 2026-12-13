@@ -5,8 +5,7 @@ from agilecode.core.types import AccessDenied, AgileCodeError
 from agilecode.adapters.guard import CommandGuard
 from agilecode.adapters.workspace import Workspace
 
-# Only git_command uses this policy. run_command and engine-owned Git operations
-# retain their existing behavior.
+# Shared agent Git policy; engine-owned Git operations are not affected.
 _REMOTE_GIT_OPERATIONS = frozenset({
     "clone", "fetch", "pull", "push", "ls-remote", "remote",
     "send-email", "imap-send", "svn", "p4", "daemon",
@@ -93,7 +92,7 @@ def validate_git_command(command: str) -> list[str]:
     return argv
 
 
-async def run_git_command(command, *, git=None, shell=None, attempt_id=None, settings=None, write_lock=None):
+async def run_git_command(command, *, git=None, cwd=None, shell=None, attempt_id=None, settings=None, write_lock=None):
     argv = validate_git_command(command)
     if shell is not None:
         if git is not None or settings is None or write_lock is None:
@@ -104,11 +103,12 @@ async def run_git_command(command, *, git=None, shell=None, attempt_id=None, set
     if git is None:
         raise AgileCodeError("A Git execution scope is required.")
     # The PM has the same local Git authority as ticket agents.
-    scope = Workspace(git.root, git.root, git.root)
-    decision = CommandGuard(scope).validate_git(argv, git.root)
+    cwd = cwd or git.root
+    scope = Workspace(cwd, git.root, git.root)
+    decision = CommandGuard(scope).validate_git(argv, cwd)
     if decision.decision == "block":
         raise AccessDenied(decision.reason)
-    result = await git.run(*argv[1:], check=False)
+    result = await git.run(*argv[1:], cwd=cwd, check=False)
     return {"status": "completed", "exit_code": result.code,
             "stdout": result.stdout.decode(errors="replace"),
             "stderr": result.stderr.decode(errors="replace")}

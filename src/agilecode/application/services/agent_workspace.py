@@ -22,9 +22,11 @@ WORKSPACE_OPERATIONS = {"write_file": "write", "edit_file": "edit",
 
 def _arguments(operation, args):
     args = dict(args)
-    if operation == "write_file":
+    if operation in {"write_file", "edit_file", "move_path", "delete_path"}:
+        args.pop("ticket", None)  # PM workspace selection is already bound to the receipt's workspace.
         args.setdefault("expected_hash", None)
-        args.setdefault("create", False)
+    if operation == "write_file":
+        args.setdefault("create", None)
     elif operation in PRESENTATION_WRITE_TOOL_NAMES:
         from agilecode.adapters.presentation_commands import presentation_command_args
         args = presentation_command_args(operation, args)
@@ -125,7 +127,12 @@ async def recover_workspace_operation(store, execution: dict) -> dict | None:
     if row is None or row["status"] not in {"completed", "cancelled"} or row["result"] is None:
         return None
     original = decode(row["data"], {})
-    if original.get("args") != _arguments(execution["name"], decode(execution["args"], {})):
+    raw = decode(execution["args"], {})
+    expected = _arguments(execution["name"], raw)
+    # Earlier write_file calls defaulted to create=False.
+    if execution["name"] == "write_file" and "create" not in raw and original.get("args", {}).get("create") is False:
+        expected["create"] = False
+    if original.get("args") != expected:
         raise Conflict("The saved workspace receipt does not match this execution's arguments.")
     if row["status"] == "cancelled":
         from agilecode.runtime.conversation_records import interrupted_tool_result

@@ -79,7 +79,7 @@ class WriteArgs(DataModel):
     path: str
     content: str
     expected_hash: str | None = None
-    create: bool = False
+    create: bool | None = None
 
 
 class Replacement(DataModel):
@@ -90,13 +90,13 @@ class Replacement(DataModel):
 
 class EditArgs(DataModel):
     path: str
-    expected_hash: str = Field(min_length=64, max_length=64)
+    expected_hash: str | None = Field(default=None, min_length=64, max_length=64)
     replacements: list[Replacement] = Field(min_length=1)
 
 
 class DeleteArgs(DataModel):
     path: str
-    expected_hash: str
+    expected_hash: str | None = None
 
 
 class MoveArgs(DeleteArgs):
@@ -373,7 +373,6 @@ class CodeSearchTool(Tool):
 class WorkspaceWriteTool(Tool):
     requires_approval = True
     uncertain_on_interrupt = True
-    blocks_with_live_jobs = True
 
     def __init__(self, workspace: Workspace, write_lock: asyncio.Lock, store: ProjectStore | None = None):
         self.workspace = workspace
@@ -383,7 +382,7 @@ class WorkspaceWriteTool(Tool):
 
 class WriteFileTool(WorkspaceWriteTool):
     name = "write_file"
-    description = "Create an absent file (create=true) or replace using its expected_hash in the current writable workspace."
+    description = "Write text to a file, creating it if absent or replacing its current content. The expected_hash and create flags are optional."
     arguments = WriteArgs
 
     async def execute(self, args, execution_id):
@@ -392,7 +391,7 @@ class WriteFileTool(WorkspaceWriteTool):
 
 class EditFileTool(WorkspaceWriteTool):
     name = "edit_file"
-    description = "Apply exact replacements to the expected file hash. No fuzzy matching or partial writes."
+    description = "Apply exact text replacements to the current file. An expected_hash is optional. No fuzzy matching or partial writes."
     arguments = EditArgs
 
     async def execute(self, args, execution_id):
@@ -401,7 +400,7 @@ class EditFileTool(WorkspaceWriteTool):
 
 class MovePathTool(WorkspaceWriteTool):
     name = "move_path"
-    description = "Move a regular file to an absent destination, using its expected hash."
+    description = "Move a regular file to an absent destination. An expected_hash is optional."
     arguments = MoveArgs
 
     async def execute(self, args, execution_id):
@@ -410,7 +409,7 @@ class MovePathTool(WorkspaceWriteTool):
 
 class DeletePathTool(WorkspaceWriteTool):
     name = "delete_path"
-    description = "Delete one regular file at its expected hash. Does not recursively delete directories."
+    description = "Delete one regular file. An expected_hash is optional. Does not recursively delete directories."
     arguments = DeleteArgs
 
     async def execute(self, args, execution_id):

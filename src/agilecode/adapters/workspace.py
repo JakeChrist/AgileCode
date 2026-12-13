@@ -274,11 +274,16 @@ class Workspace:
         return {"path": str(target.relative_to(self.root)), "before_hash": digest(old) if old is not None else None,
                 "hash": digest(data), "bytes": len(data)}
 
-    def write(self, path: str, content: str, expected_hash: str | None = None, create=False) -> dict:
+    def write(self, path: str, content: str, expected_hash: str | None = None, create=None) -> dict:
         target = self.resolve(path, write=True)
         encoding = "utf-8"
+        if create is None:
+            create = not target.exists() and expected_hash is None
         if target.exists():
-            original, encoding = decode_text(target.read_bytes())
+            data = target.read_bytes()
+            if expected_hash is None:
+                expected_hash = digest(data)
+            original, encoding = decode_text(data)
             if "\r\n" in original:
                 content = content.replace("\r\n", "\n").replace("\n", "\r\n")
         return self._save(target, content.encode(encoding), expected_hash, create=create)
@@ -287,14 +292,16 @@ class Workspace:
         from agilecode.adapters.presentations import write_presentation
         return write_presentation(self, **args)
 
-    def edit(self, path: str, expected_hash: str, replacements: list[dict]) -> dict:
+    def edit(self, path: str, expected_hash: str | None = None, replacements: list[dict] | None = None) -> dict:
         target = self.resolve(path, write=True)
         data = target.read_bytes()
+        if expected_hash is None:
+            expected_hash = digest(data)
         if digest(data) != expected_hash:
             raise Conflict("Stale edit: file bytes no longer match the read hash.")
         text, encoding = decode_text(data)
         crlf = "\r\n" in text
-        for replacement in replacements:
+        for replacement in replacements or []:
             old, new = replacement["old"], replacement["new"]
             if crlf:
                 old = old.replace("\r\n", "\n").replace("\n", "\r\n")
@@ -307,21 +314,25 @@ class Workspace:
             text = text.replace(old, new)
         return self._save(target, text.encode(encoding), expected_hash)
 
-    def delete(self, path: str, expected_hash: str) -> dict:
+    def delete(self, path: str, expected_hash: str | None = None) -> dict:
         target = self.resolve(path, write=True)
         if not target.is_file() or target.is_symlink():
             raise AccessDenied("Delete supports regular files, not recursive directories or symlinks.")
-        if digest(target.read_bytes()) != expected_hash:
+        actual_hash = digest(target.read_bytes())
+        if expected_hash is not None and actual_hash != expected_hash:
             raise Conflict("File changed before deletion.")
+        expected_hash = actual_hash
         target.unlink()
         return {"deleted": path, "before_hash": expected_hash}
 
-    def move(self, path: str, destination: str, expected_hash: str) -> dict:
+    def move(self, path: str, destination: str, expected_hash: str | None = None) -> dict:
         source, target = self.resolve(path, write=True), self.resolve(destination, write=True)
         if not source.is_file() or source.is_symlink() or target.exists():
             raise Conflict("Move requires a regular source file and an absent destination.")
-        if digest(source.read_bytes()) != expected_hash:
+        actual_hash = digest(source.read_bytes())
+        if expected_hash is not None and actual_hash != expected_hash:
             raise Conflict("Source changed before move.")
+        expected_hash = actual_hash
         target.parent.mkdir(parents=True, exist_ok=True)
         self.resolve(str(target), write=True)
         source.rename(target)

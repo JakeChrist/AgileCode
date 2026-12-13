@@ -4,7 +4,7 @@ from agilecode.adapters.workspace import Workspace
 from agilecode.runtime import tools as toolset
 from agilecode.runtime.tools import Tool, ToolManager, ListFilesTool, ReadFileTool, CodeSearchTool, LoadSkillTool, CreateTicketTool
 from agilecode.runtime.presentation_tools import presentation_write_tools, ReadPresentationTool, RenderPresentationTool
-from agilecode.runtime.pm_tools import PM_SESSION_ID
+from agilecode.runtime.pm_tools import PM_SESSION_ID, ProjectWorkspaceTool, ProjectCommandTool
 from agilecode.runtime.pm_tools import EmptyArgs, TicketArgs, MergeConflictsArgs, ResolveMergeConflictsArgs, StepAttemptArgs, StepConversationArgs, TicketFileArgs, TicketFileListArgs, TicketNoteArgs, TicketFeedbackArgs, CancelTicketArgs, ArchiveTicketArgs, StartTicketArgs, ListTicketsArgs, EpicArgs, CreateEpicArgs, UpdateEpicArgs, CreateTicketArgs, EditTicketArgs, MoveTicketArgs, DependencyArgs, AnswerTicketArgs, PMStateArgs, BeginCheckpointReviewArgs, GitArgs, CallbackTool, ProjectGitCommandTool
 
 
@@ -32,11 +32,10 @@ def project_manager_tools(pm):
         ReadFileTool(scope),
         ReadPresentationTool(scope),
         CodeSearchTool(scope, pm.app.git, lambda: pm.app.config.settings),
-        ProjectGitCommandTool(pm.app.git),
-        toolset.WriteFileTool(scope, pm.app.git.admin_lock, store=pm.app.store),
-        toolset.EditFileTool(scope, pm.app.git.admin_lock, store=pm.app.store),
-        toolset.MovePathTool(scope, pm.app.git.admin_lock, store=pm.app.store),
-        toolset.DeletePathTool(scope, pm.app.git.admin_lock, store=pm.app.store),
+        ProjectGitCommandTool(pm.app.git, pm),
+        ProjectCommandTool(pm),
+        *[ProjectWorkspaceTool(pm, cls) for cls in (toolset.WriteFileTool, toolset.EditFileTool,
+                                                   toolset.MovePathTool, toolset.DeletePathTool)],
         LoadSkillTool(pm.app.skills, pm._effective_skills()),
         CallbackTool("list_tickets", "List project tickets and their current board state.", ListTicketsArgs, pm._list_tickets),
         CallbackTool("get_ticket", "Read a ticket's description, notes, dependencies, execution status and results.", TicketArgs, pm._get_ticket),

@@ -71,7 +71,8 @@ def test_dedicated_git_tool_uses_containment_not_read_only_whitelist(tmp_path):
     for command in ("git -C .. clean -fd", "git -C subdir -C ../.. clean -fd",
                     "git --work-tree=.. clean -fd"):
         assert guard.validate_git(shlex.split(command), work).decision == "block"
-    assert guard.validate("git clean -fd", work).decision == "block"
+    assert guard.validate("git clean -fd", work).decision == "ok"
+    assert guard.validate("git fetch", work).decision == "block"
     with pytest.raises(AccessDenied):
         validate_git_command("git fetch")
 

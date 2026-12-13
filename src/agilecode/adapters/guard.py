@@ -207,7 +207,10 @@ class CommandGuard:
                     elif executable == "popd":
                         raise ValueError("Directory-stack destination cannot be inferred; use explicit cd")
                     elif executable == "git":
-                        self._check_git_scope(args, observed_cwd, read_only=True)
+                        # Local Git commands have the same authority through either tool.
+                        from agilecode.application.services.git_commands import validate_git_command
+                        validate_git_command(shlex.join(["git", *args]))
+                        self._check_git_scope(args, observed_cwd, read_only=False)
                     elif executable in {"cp", "mv", "install"}:
                         destination = None
                         positional = []

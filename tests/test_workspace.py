@@ -74,6 +74,16 @@ def test_exact_edits_hash_crlf_utf8_and_creation(scope):
     assert result["hash"]==digest(path.read_bytes())
 
 
+def test_file_operations_do_not_require_hashes(scope):
+    scope.write("simple.txt", "one")
+    scope.edit("simple.txt", replacements=[{"old": "one", "new": "two"}])
+    scope.write("simple.txt", "three")
+    scope.move("simple.txt", "renamed.txt")
+    assert (scope.root / "renamed.txt").read_text() == "three"
+    scope.delete("renamed.txt")
+    assert not (scope.root / "renamed.txt").exists()
+
+
 def test_ambiguous_replacement_is_atomic(scope):
     path=scope.root/"a.txt";path.write_text("same same")
     with pytest.raises(Conflict):scope.edit("a.txt",digest(path.read_bytes()),[{"old":"same","new":"other","expected_count":1}])
@@ -129,7 +139,7 @@ def test_binary_unchanged_and_long_line_labeled_partial(scope):
 
 @pytest.mark.parametrize("command,expected",[
     ("cd src && pwd","ok"),("cd ..","block"),("cd /tmp","block"),
-    ("git status","ok"),("git commit -am bad","block"),("git -C .. status","block"),
+    ("git status","ok"),("git commit -am bad","ok"),("git -C .. status","block"),
     ("git --git-dir=/tmp/repo status","block"),("export GIT_WORK_TREE=/tmp","block"),
     ("echo bad > ../outside","block"),("echo yes > output.txt","ok"),
     ("cp app.py ../copy.py","block"),("cp app.py src/copy.py","ok"),
@@ -139,7 +149,7 @@ def test_binary_unchanged_and_long_line_labeled_partial(scope):
     ("python -m unittest discover -s tests -q","ok"),("python -c 'print(1)'","ok"),
     ("for x in a b; do echo $x; done","ok"),("sleep 2 &","block"),
     ("echo hello >&2","ok"),("export MY_VALUE=yes","ok"),("export HOME=/tmp","block"),
-    ("builtin git commit -m bad","block"),("echo $(pwd)","ok"),
+    ("builtin git commit -m bad","ok"),("git fetch","block"),("git push","block"),("echo $(pwd)","ok"),
     ("sudo rm /tmp/outside","block"),("sudo apt install example","ok"),
     ("bash -c 'rm ../outside'","block"),
 ])

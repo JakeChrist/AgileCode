@@ -1,9 +1,10 @@
 """Project-manager tool schemas and thin model-facing bindings."""
 from __future__ import annotations
 from typing import Literal
-from pydantic import Field
+from pydantic import Field, create_model
 from agilecode.core.types import DataModel
 from agilecode.runtime.tools import Tool
+from agilecode.adapters.shell import PersistentShell
 from agilecode.application.services.git_commands import run_git_command
 
 PM_SESSION_ID = "project-manager"
@@ -186,6 +187,7 @@ class PMStateArgs(DataModel):
 
 class GitArgs(DataModel):
     command: str = Field(min_length=1)
+    ticket: str | None = Field(default=None, description="Optional ticket key; omit to operate in the original checkout.")
 
 
 class CallbackTool(Tool):
@@ -203,13 +205,61 @@ class CallbackTool(Tool):
 class ProjectGitCommandTool(Tool):
     uncertain_on_interrupt = True
     name = "git_command"
-    description = "Run local Git commands in the original project repository, including staging, committing, merging, restoring and cleaning files. Remote operations and remote-tracking references are blocked. The .agilecode directory contains live project state: use explicit paths for staging and cleanup, and never delete or stage AgileCode runtime data."
+    description = "Run local Git commands in the original checkout or selected ticket worktree, including staging, committing, merging, restoring and cleaning files. Remote operations and remote-tracking references are blocked. Never touch .agilecode; use explicit source paths for staging and cleanup."
     arguments = GitArgs
 
-    def __init__(self, git):
-        self.git = git
+    def __init__(self, git, pm=None):
+        self.git, self.pm = git, pm
 
     async def execute(self, args, execution_id):
-        return await run_git_command(args["command"], git=self.git)
+        if self.pm is None:
+            return await run_git_command(args["command"], git=self.git)
+        workspace, lock = await self.pm._writable_scope(args.get("ticket"))
+        async with lock:
+            return await run_git_command(args["command"], git=self.git, cwd=workspace.root)
+
+
+class ProjectWorkspaceTool(Tool):
+    """Reuse the normal file tools with an optional ticket workspace."""
+    requires_approval = True
+    uncertain_on_interrupt = True
+
+    def __init__(self, pm, tool_type):
+        self.pm, self.tool_type = pm, tool_type
+        self.name = tool_type.name
+        self.description = tool_type.description + " Supply ticket to operate in that ticket's worktree."
+        self.arguments = create_model(
+            "Project" + tool_type.arguments.__name__, __base__=tool_type.arguments,
+            ticket=(str | None, Field(default=None, description="Ticket key; omit for the original checkout.")),
+        )
+
+    async def execute(self, args, execution_id):
+        values = dict(args)
+        workspace, lock = await self.pm._writable_scope(values.pop("ticket", None))
+        tool = self.tool_type(workspace, lock, store=self.pm.app.store)
+        return await tool.execute(values, execution_id)
+
+
+class ProjectCommandTool(Tool):
+    name = "run_command"
+    description = "Execute a foreground Bash command in the original checkout or a selected ticket worktree. Each call uses a fresh shell. Never touch .agilecode."
+    arguments = GitArgs
+    requires_approval = True
+    uncertain_on_interrupt = True
+
+    def __init__(self, pm):
+        self.pm = pm
+
+    async def execute(self, args, execution_id):
+        workspace, lock = await self.pm._writable_scope(args.get("ticket"))
+        settings = self.pm.app.config.settings
+        shell = PersistentShell(workspace, preview_bytes=settings.command_preview_bytes)
+        async with lock:
+            try:
+                result = await shell.execute(args["command"], timeout=settings.shell_command_timeout_seconds)
+                return {"status": "completed", "exit_code": result.exit_code, "cwd": result.cwd,
+                        "output": result.output, "partial": result.truncated}
+            finally:
+                await shell.close()
 
 

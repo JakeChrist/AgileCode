@@ -336,7 +336,8 @@ class ProjectManager:
             "Resolve routine repository problems yourself instead of asking the user to run commands. "
             "NEVER TOUCH the .agilecode directory or its runtime data. Do not read, edit, move, delete, clean, reset, stage, or commit it, "
             "including through shell commands, Git, wildcards, or recursive operations. Do not change its Git tracking or ignore rules. "
-            "Access ticket source through ticket-scoped tools only. Preserve the user's unrelated work. "
+            "Access ticket source by supplying its ticket key to file, Git, or shell tools; never navigate into .agilecode directly. "
+            "Coordinate any direct intervention with the ticket agent and preserve the user's unrelated work. "
             "Always use targeted Git staging and cleanup paths; never use blanket add or clean commands. "
             "Respect ticket dependencies using your own judgment, even when application dependency enforcement is disabled. "
             "Tickets start from committed HEAD, so uncommitted original-checkout files do not prevent dispatch. "
@@ -935,15 +936,24 @@ class ProjectManager:
             before=args.get("before"), after=args.get("after"), limit=args.get("limit"),
         )
 
-    async def _ticket_workspace(self, identity):
+    async def _ticket_workspace(self, identity, *, readonly=True):
         ticket = await self.app.find_ticket(identity)
         run = await self.app.ticket_queries.selected_run(ticket["id"])
         if not run or not Path(run["workspace"]).is_dir():
             raise AgileCodeError("The selected ticket has no available worktree.")
         return ticket, Workspace(
             Path(run["workspace"]), self.app.root, self.app.global_root,
-            readonly=True, read_limit=self.app.config.settings.file_read_page_bytes,
+            readonly=readonly, read_limit=self.app.config.settings.file_read_page_bytes,
         )
+
+    async def _writable_scope(self, ticket=None):
+        if ticket is None:
+            return Workspace(self.app.root, self.app.root, self.app.global_root,
+                             read_limit=self.app.config.settings.file_read_page_bytes), self.app.git.admin_lock
+        selected, workspace = await self._ticket_workspace(ticket, readonly=False)
+        run = await self.app.ticket_queries.selected_run(selected["id"])
+        runtime = self.app.runtimes.get(run["id"]) if run else None
+        return workspace, runtime.write_lock if runtime else self.app.git.admin_lock
 
     async def _list_ticket_files(self, args, execution_id):
         ticket, workspace = await self._ticket_workspace(args["ticket"])

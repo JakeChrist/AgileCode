@@ -223,8 +223,6 @@ class ProcessRunner:
                 "correct ordinary implementation errors in the same attempt. Request essential "
                 "clarification using ask_user; technical interruptions are handled by the engine."
             )
-        if runtime.shell.has_live_jobs():
-            raise AgileCodeError("Stop live jobs before completing the step so its source state can be assessed.")
         if result.status != ResultStatus.PASS:
             return
         if step.kind == "commit":

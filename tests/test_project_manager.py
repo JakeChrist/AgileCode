@@ -1519,3 +1519,37 @@ async def test_pm_has_local_git_and_file_write_access(repository, tmp_path):
         assert await app.git.dirty()
     finally:
         await app.close()
+
+
+@pytest.mark.asyncio
+async def test_pm_can_use_shell_and_edit_selected_ticket_worktree(repository, tmp_path):
+    app = Application(repository, tmp_path / "global", client=ProjectManagerClient())
+    await app.open(initialize=True)
+    try:
+        pm = app.project_manager
+        ticket = await app.create_ticket("PM intervention", "Inspect and edit the selected worktree.")
+        work = app.storage / "worktrees" / "pm-intervention"
+        await app.git.add_worktree(work, "pm-intervention", await app.git.head())
+        selected = {"id": "pm-intervention", "workspace": str(work)}
+        async def selected_run(_):
+            return selected
+        app.ticket_queries.selected_run = selected_run
+        tools = pm._tool_manager().tools
+        for name, args in (
+            ("write_file", {"path": "pm.txt", "content": "one"}),
+            ("edit_file", {"path": "pm.txt", "replacements": [{"old": "one", "new": "two"}]}),
+            ("move_path", {"path": "pm.txt", "destination": "renamed.txt"}),
+        ):
+            values = tools[name].validate(json.dumps({"ticket": ticket["key"], **args}))
+            await tools[name].execute(values, "pm-ticket-" + name)
+        result = await tools["run_command"].execute(
+            {"ticket": ticket["key"], "command": "cat renamed.txt"}, "pm-shell")
+        assert result["exit_code"] == 0 and result["output"].strip() == "two"
+        assert not (repository / "renamed.txt").exists()
+        result = await tools["git_command"].execute(
+            {"ticket": ticket["key"], "command": "git add -- renamed.txt"}, "pm-ticket-git")
+        assert result["exit_code"] == 0
+        assert "renamed.txt" in (await app.git.run("diff", "--cached", "--name-only", cwd=work)).text
+        assert "NEVER TOUCH the .agilecode directory" in pm._system_prompt()
+    finally:
+        await app.close()
