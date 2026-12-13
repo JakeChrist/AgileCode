@@ -156,7 +156,7 @@ class PromptTokenCounter:
         self.mismatches.pop(key, None)
         self.llamacpp.discard(key)
 
-    async def _post(self, profile, url, body):
+    async def _post(self, profile, url, body, *, capability_probe=False):
         try:
             response = await self.adapter.http.post(
                 url, json=body, headers=self.adapter.headers(profile),
@@ -171,8 +171,12 @@ class PromptTokenCounter:
         try:
             data = response.json()
         except ValueError:
+            if capability_probe:
+                return None
             raise TokenCountingError("Provider token-count API returned invalid JSON.") from None
         if not isinstance(data, dict):
+            if capability_probe:
+                return None
             raise TokenCountingError("Provider token-count API returned an invalid response.")
         return data
 
@@ -184,11 +188,14 @@ class PromptTokenCounter:
         mode = self.modes.get(key)
         body = request_body(profile, messages, tools)
         if mode is None or mode[0] == "direct":
-            data = await self._post(profile, profile.base_url.rstrip("/") + "/chat/completions/input_tokens", body)
-            if data is not None:
-                value = data.get("input_tokens")
-                if type(value) is not int or value < 0:
-                    raise TokenCountingError("Chat-token-count endpoint did not return input_tokens.")
+            data = await self._post(
+                profile, profile.base_url.rstrip("/") + "/chat/completions/input_tokens",
+                body, capability_probe=True)
+            # Some OpenAI-compatible servers return HTTP 200 even for an
+            # unsupported route. Status alone does not establish capability.
+            # Only a valid count response can select the direct counter.
+            value = data.get("input_tokens") if data is not None else None
+            if type(value) is int and value >= 0 and not data.get("error"):
                 if mode is None:
                     props = await self.adapter._get_json(root + "/props?model=" +
                         quote(profile.model, safe=""), profile)

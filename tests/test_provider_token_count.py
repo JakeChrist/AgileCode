@@ -90,7 +90,11 @@ async def test_unsupported_or_disagreeing_counter_is_not_replaced_with_an_estima
 
 
 @pytest.mark.asyncio
-async def test_lmstudio_uses_loaded_instance_and_native_template_without_generation(monkeypatch):
+@pytest.mark.parametrize("unsupported_response", [
+    "not_found", "method_not_allowed", "error_object", "empty_object",
+    "invalid_count", "non_object", "not_json",
+])
+async def test_lmstudio_uses_loaded_instance_and_native_template_without_generation(monkeypatch, unsupported_response):
     import sys
 
     tools = [{"type": "function", "function": {"name": "inspect", "parameters": {"type": "object"}}}]
@@ -123,17 +127,32 @@ async def test_lmstudio_uses_loaded_instance_and_native_template_without_generat
 
     monkeypatch.setitem(sys.modules, "lmstudio", SimpleNamespace(AsyncClient=Client))
 
+    paths = []
+
     def handler(request):
+        paths.append(request.url.path)
         if request.url.path == "/api/v1/models":
             return httpx.Response(200, json={"models": [
                 {"key": "key", "loaded_instances": [{"id": "loaded-1"}]}]})
         assert request.url.path == "/v1/chat/completions/input_tokens"
-        return httpx.Response(404)
+        return {
+            "not_found": lambda: httpx.Response(404),
+            "method_not_allowed": lambda: httpx.Response(405),
+            "error_object": lambda: httpx.Response(200, json={"error": "Unsupported route"}),
+            "empty_object": lambda: httpx.Response(200, json={}),
+            "invalid_count": lambda: httpx.Response(200, json={"input_tokens": "113"}),
+            "non_object": lambda: httpx.Response(200, json=[]),
+            "not_json": lambda: httpx.Response(200, text="Unsupported route"),
+        }[unsupported_response]()
 
     client = OpenAICompatibleClient(httpx.MockTransport(handler))
     try:
         profile = ModelProfile(base_url="http://fixture:1234/v1", model="key")
         assert await client.count_prompt_tokens(profile, messages, tools) == 113
+        assert await client.count_prompt_tokens(profile, messages, tools) == 113
+        # The native counter is selected once; never probe the unsupported
+        # route again for each individual request.
+        assert paths == ["/v1/chat/completions/input_tokens", "/api/v1/models"]
     finally:
         await client.close()
 
@@ -177,3 +196,35 @@ async def test_trigger_uses_measured_tokens_and_recounts_compressed_request():
     assert budget["compaction_trigger_tokens"] == 900 and budget["compaction_target_tokens"] == 800
     assert result[0] == messages[0] and result[-1] == messages[-1]
     assert measurements[-1] == result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403, 429, 500])
+async def test_count_endpoint_auth_and_server_errors_are_not_hidden_by_capability_fallback(status):
+    paths = []
+    def handler(request):
+        paths.append(request.url.path)
+        return httpx.Response(status, json={"error": "provider failure"})
+
+    client = OpenAICompatibleClient(httpx.MockTransport(handler))
+    try:
+        with pytest.raises(ModelError, match=f"HTTP {status}"):
+            await client.count_prompt_tokens(
+                ModelProfile(base_url="http://fixture/v1", model="loaded"),
+                [{"role": "user", "content": "abc"}], [])
+        assert paths == ["/v1/chat/completions/input_tokens"]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_success_status_with_no_count_and_no_exact_fallback_still_fails():
+    client = OpenAICompatibleClient(httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"error": "Unsupported route"})))
+    try:
+        with pytest.raises(ModelError, match="no supported exact"):
+            await client.count_prompt_tokens(
+                ModelProfile(base_url="http://fixture/v1", model="loaded"),
+                [{"role": "user", "content": "abc"}], [])
+    finally:
+        await client.close()
