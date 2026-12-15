@@ -15,6 +15,25 @@ from test_conversation_qml import (
 )
 
 
+def test_bridge_logs_failed_requests_and_partial_failures(qt, tmp_path):
+    from agilecode.desktop.bridge import Bridge, desktop_log
+    bridge = Bridge.__new__(Bridge)
+    QObject.__init__(bridge)
+    bridge.worker = SimpleNamespace(project="project-a")
+    bridge.log = desktop_log(tmp_path)
+    bridge.outbox = Queue()
+    bridge.outbox.put(("response", ("1", "detail", {"ok": False, "error": "Unknown ticket: old"})))
+    bridge.outbox.put(("response", ("2", "pause_all", {"ok": True, "data": {"errors": ["T-2 failed"]}})))
+    bridge.outbox.put(("fatal", "Database unavailable"))
+    bridge._poll()
+    for handler in bridge.log.handlers:
+        handler.close()
+    log = (tmp_path / "desktop.log").read_text()
+    assert "project-a | detail | Unknown ticket: old" in log
+    assert "pause_all | T-2 failed" in log
+    assert "engine stopped | Database unavailable" in log
+
+
 class Backend(QObject):
     response = Signal(str, str, str)
     event = Signal(str)
@@ -235,8 +254,7 @@ def test_retry_of_untouched_restored_draft_reuses_durable_input_identity(ui):
     composer, view, session, kind = role_ui(root, "pm_message")
     first = send(root, backend, composer, "pm_message", "Retry exactly once")
     backend.respond(first, ok=False, error="Uncertain transport error")
-    # Dismiss the error dialog and use the real composer without changing its draft.
-    QTest.keyClick(root, Qt.Key_Escape)
+    # Retry immediately without dismissing any dialog.
     composer.forceActiveFocus()
     QTest.keyClick(root, Qt.Key_Return)
     second = backend.latest("pm_message")

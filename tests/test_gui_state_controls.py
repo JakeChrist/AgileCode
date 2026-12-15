@@ -54,6 +54,51 @@ def test_pm_startup_notification_waits_for_engine_before_requesting_state(ui):
     assert backend.latest("pm_snapshot")[1] == "pm_snapshot"
 
 
+def test_deleted_ticket_stops_refresh_and_late_errors_are_silent(ui):
+    root, backend = ui
+    root.setProperty("engineReady", True)
+    invoke(root, "openTicket", "old")
+    request = backend.latest("detail")
+    inspector = root.findChild(QObject, "ticketInspector")
+    wait_for(lambda: value(inspector, "opened"))
+    invoke(inspector, "close")
+    wait_for(lambda: not value(inspector, "visible"))
+    invoke(root, "refresh")
+    assert backend.latest("detail") == request
+
+    invoke(root, "openTicket", "old")
+    wait_for(lambda: value(inspector, "opened"))
+    backend.event.emit(json.dumps({"kind": "TicketDeleted", "ticket_id": "old", "data": {"key": "T-1"}}))
+    assert value(root, "selectedTicket") == ""
+    wait_for(lambda: not value(inspector, "visible"))
+    invoke(root, "openTicket", "new")
+    backend.respond(("delete", "delete_ticket"), ok=True, data={"ticket": "old", "key": "T-1"})
+    active = backend.latest("detail")
+    before = value(root, "statusMessage")
+    backend.respond(request, ok=False, error="Unknown ticket: old")
+    assert value(root, "statusMessage") == before
+    assert value(root, "selectedTicket") == "new"
+    assert not value(root.findChild(QObject, "engineStoppedDialog"), "visible")
+    invoke(root, "refresh")
+    assert backend.latest("detail")[2]["ticket"] == "new"
+    assert active[2]["ticket"] == "new"
+
+
+def test_only_fatal_engine_error_opens_error_dialog(ui):
+    root, backend = ui
+    root.setProperty("engineReady", True)
+    dialog = root.findChild(QObject, "engineStoppedDialog")
+    backend.respond(("1", "move"), ok=False, error="Board changed")
+    assert "Board changed" in value(root, "statusMessage")
+    assert not value(dialog, "visible")
+    backend.respond(("2", "resume_all"), ok=True, data={
+        "tickets": 2, "project_manager_status": "running", "errors": ["T-5 needs input"]})
+    assert "T-5 needs input" in value(root, "statusMessage")
+    assert not value(dialog, "visible")
+    backend.fatal.emit("Failed to open project")
+    assert value(dialog, "visible") and not value(root, "engineReady")
+
+
 def test_autonomy_on_settings_explicit_state_and_save_boundary(ui):
     root, backend = ui
     send_snapshot(backend, Settings(autonomy="restricted").model_dump(mode="json"))

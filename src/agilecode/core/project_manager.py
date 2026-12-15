@@ -430,6 +430,8 @@ class ProjectManager:
             "or engineering approach is defective. Repeated technical errors alone never justify "
             "cancelling, deleting, or recreating tickets. Preserve existing work and let the "
             "conversation engine recover; distinguish these events from actual engineering findings. "
+            "If a tool was interrupted and its effects are unknown, check the current project "
+            "state before retrying it. Follow the latest user direction. "
             "INTEGRATION: Successful Git integration automatically moves the ticket to Done. "
             "On IntegrationBlocked, read the actual Git error. "
             "Use get_merge_conflicts to inspect each conflict, resolve_merge_conflicts to stage the chosen resolution, "
@@ -1165,7 +1167,7 @@ class ProjectManager:
             profile=lambda: self.app.client.resolve(self.app.config.get_provider(self.settings.provider_id).profile),
             tools=self._tool_manager, initialize=initialize, request_view=view, validate=validate, check=check,
             emit=emit, on_admit=admit, reconcile=self._reconcile_state_intents, outcome_intent=intent,
-            skip_before_user=True, validate_request=validate_request,
+            skip_before_user=True, continue_on_unknown_tool=True, validate_request=validate_request,
             summary_instruction="Summarize the preceding Project Manager conversation faithfully and concisely, preserving the important information needed to continue. Return only the summary.")
 
     @staticmethod

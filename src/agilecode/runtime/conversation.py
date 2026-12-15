@@ -42,6 +42,7 @@ class ConversationConfig:
     continuation: str | None = None
     mixed_control_names: frozenset[str] = frozenset()
     skip_before_user: bool = False
+    continue_on_unknown_tool: bool = False
     tag: str | None = None
     validate_in: Callable | None = None
     validate_request: Callable | None = None
@@ -502,6 +503,10 @@ class ConversationEngine:
             raise
 
     async def close_outstanding_calls(self, config, manager, *, dispatch=True):
+        def unknown_outcome(identity):
+            return {"status": "blocked", "content": "An earlier tool may have had partial effects. Its outcome must be reconciled before continuing.",
+                    "error": "An earlier tool has an uncertain outcome.", "execution_id": identity}
+
         history = await self.store.messages(config.session_id)
         started = not config.skip_before_user
         blocked = None
@@ -512,6 +517,9 @@ class ConversationEngine:
             if not started:
                 continue
             calls = body.get("tool_calls") or []
+            # Retire unstarted siblings of an interrupted call. The PM can
+            # inspect its recorded result and issue fresh calls in later turns.
+            dispatch_batch = dispatch and blocked is None
             mixed = len(calls) > 1 and any(c["function"]["name"] in config.mixed_control_names for c in calls)
             version, control_revision = await records.request_version(self.store, row["request_id"]) if calls else (0, 0)
             for call in calls:
@@ -521,12 +529,12 @@ class ConversationEngine:
                 if supplied:
                     if existing and existing["status"] == "unknown" and not decode(existing["result"], {}).get("outcome_known"):
                         known = await records.reconciled_execution_payload(self.store, existing["id"])
-                        if known is None and dispatch and existing["name"] == "final_commit":
+                        if known is None and dispatch_batch and existing["name"] == "final_commit":
                             known = await records.reconcile_final_commit_execution(self.store, existing["id"])
                         if known is None:
-                            blocked = {"status": "blocked", "content": "An earlier tool may have had partial effects. Its outcome must be reconciled before continuing.",
-                                       "error": "An earlier tool has an uncertain outcome.", "execution_id": existing["id"]}
-                            dispatch = False
+                            dispatch_batch = False
+                            if not config.continue_on_unknown_tool:
+                                blocked = unknown_outcome(existing["id"])
                     if call["function"]["name"] == "finish_step" and existing:
                         payload = decode(existing["result"], {})
                         if payload.get("status") == "ok" and blocked is None:
@@ -535,9 +543,9 @@ class ConversationEngine:
                     continue
                 current = await records.state(self.store, config.session_id)
                 obsolete = (current.get("input_version", 0) != version or current.get("control_revision", 0) != control_revision)
-                if existing and existing["status"] == "waiting" and not dispatch and not obsolete:
+                if existing and existing["status"] == "waiting" and not dispatch_batch and not obsolete:
                     continue
-                if (mixed or obsolete or not dispatch) and not (existing and (existing["result"] or existing["status"] in {"running", "unknown"})):
+                if (mixed or obsolete or not dispatch_batch) and not (existing and (existing["result"] or existing["status"] in {"running", "unknown"})):
                     identity = existing["id"] if existing else uid()
                     if not existing:
                         tool = manager.tools.get(call["function"]["name"])
@@ -565,12 +573,12 @@ class ConversationEngine:
                     if records.error_code(outcome.payload) == "interrupted" and not outcome.payload.get("outcome_known") and manager.tools.get(call["function"]["name"]) and manager.tools[call["function"]["name"]].uncertain_on_interrupt:
                         identity = outcome.payload.get("_execution_id")
                         known = await records.reconciled_execution_payload(self.store, identity)
-                        if known is None and dispatch and call["function"]["name"] == "final_commit":
+                        if known is None and dispatch_batch and call["function"]["name"] == "final_commit":
                             known = await records.reconcile_final_commit_execution(self.store, identity)
                         if known is None:
-                            blocked = {"status": "blocked", "content": "An earlier tool may have had partial effects. Its outcome must be reconciled before continuing.",
-                                       "error": "An earlier tool has an uncertain outcome.", "execution_id": identity}
-                            dispatch = False
+                            dispatch_batch = False
+                            if not config.continue_on_unknown_tool:
+                                blocked = unknown_outcome(identity)
                     if outcome.step_result is not None and blocked is None:
                         await records.project_reconciliation_notices(self.store, config.session_id)
                         await self._emit(config, "changed")

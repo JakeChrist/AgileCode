@@ -91,6 +91,8 @@ Launch the desktop application:
 
 agilecode-gui /path/to/project
 
+The desktop logs failed requests to `~/.agilecode/desktop.log` (or `desktop.log` under `--global-dir`). Background refresh errors stay in the log. Failed commands appear in the status bar. An engine failure opens a dialog.
+
 The selected project must be an initialized Git repository with at least one commit and a configured Git identity.
 
 AgileCode maintains its project-specific application data in the .agilecode directory, which is excluded from source control.

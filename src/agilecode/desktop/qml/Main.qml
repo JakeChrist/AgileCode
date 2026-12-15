@@ -457,6 +457,26 @@ ApplicationWindow {
         epicCriteriaField.text = epicDetail.epic.completion_criteria || "";
         epicStatusField.currentIndex = Math.max(0, ["Active", "Completed", "Archived"].indexOf(epicDetail.epic.status));
     }
+    function clearDeletedTicket(identity) {
+        if (identity !== selectedTicket) return;
+        inspector.close();
+        root.selectedTicket = "";
+        root.stepConversationOpen = false;
+        root.stepsScrollPosition = 0;
+        root.detail = ({});
+        root.expandedStepOutputs = ({});
+        root.expandedStepDiffs = ({});
+        root.stepDiffCache = ({});
+        root.stepDiffRequests = ({});
+        root.selectedSession = "";
+        root.transcript = [];
+        root.conversationRequestId = "";
+        root.conversationOlderRequestId = "";
+        root.conversationHasOlder = false;
+        root.fileList = [];
+        root.selectedJob = "";
+        conversationView.resetLive();
+    }
     function openTicket(identity) { if (selectedTicket !== identity) { ticketNoteInput.clear(); ticketDescriptionExpanded = false; detail = ({}); expandedStepOutputs = ({}); expandedStepDiffs = ({}); stepDiffCache = ({}); stepDiffRequests = ({}); selectedSession = ""; stepConversationOpen = false; stepsScrollPosition = 0; transcript = []; conversationRequestId = ""; conversationOlderRequestId = ""; conversationHasOlder = false; fileList = []; selectedJob = ""; } selectedTicket = identity; request("detail", {ticket: identity}); inspector.open(); }
     function toggleStepDiff(identity) {
         var updated = Object.assign({}, expandedStepDiffs);
@@ -472,7 +492,7 @@ ApplicationWindow {
         requests[requestId] = {ticket: selectedTicket, attempt: identity};
         stepDiffRequests = requests;
     }
-    function refresh() { if (engineReady) { request("board", {archived: showArchived.checked}); if (selectedTicket) request("detail", {ticket: selectedTicket}); } }
+    function refresh() { if (engineReady) { request("board", {archived: showArchived.checked}); if (selectedTicket && inspector.opened) request("detail", {ticket: selectedTicket}); } }
     function selectSession(identity) {
         if (!stepConversationOpen && stepAttemptsList.visible)
             stepsScrollPosition = stepAttemptsList.contentY;
@@ -786,9 +806,15 @@ ApplicationWindow {
             root.statusMessage = data.notice || "Project ready. Work stays in ticket worktrees.";
             root.request("snapshot");
         }
-        function onFatal(message) { root.statusMessage = message; errorText.text = message; errorDialog.open(); }
+        function onFatal(message) {
+            root.engineReady = false;
+            root.statusMessage = message;
+            fatalText.text = message;
+            fatalDialog.open();
+        }
         function onEvent(json) {
             var event = JSON.parse(json);
+            if (event.kind === "TicketDeleted") root.clearDeletedTicket(event.ticket_id);
             if (event.kind === "EpicChanged") {
                 root.request("epic_list");
                 if (event.data.deleted && root.epicDetail.epic && root.epicDetail.epic.id === event.data.epic_id) {
@@ -884,7 +910,11 @@ ApplicationWindow {
                 if (action === "pm_checkpoint_decision") root.checkpointDecisionBusy = false;
                 if (action === "epic_create") root.epicCreateBusy = false;
                 if (action === "epic_delete") root.epicDeleteBusy = false;
-                root.statusMessage = envelope.error; errorText.text = envelope.error; errorDialog.open();
+                // Background refresh failures are logged by the bridge. Keep
+                // explicit command failures visible without taking focus.
+                if (["board", "detail", "conversation", "pm_snapshot", "discussion_history",
+                     "discussion_list", "epic_list"].indexOf(action) < 0)
+                    root.statusMessage = action.replace(/_/g, " ") + " failed. " + envelope.error;
                 if (action === "discussion_ticket_draft") { root.ticketDraftBusy = false; root.ticketDraftRequestId = ""; }
                 if (action === "pause_all" || action === "resume_all") root.globalExecutionBusy = false;
                 if (action === "conversation") {
@@ -969,23 +999,7 @@ ApplicationWindow {
                 root.refresh();
             }
             else if (action === "delete_ticket") {
-                inspector.close();
-                root.selectedTicket = "";
-                root.stepConversationOpen = false;
-                root.stepsScrollPosition = 0;
-                root.detail = ({});
-                root.expandedStepOutputs = ({});
-                root.expandedStepDiffs = ({});
-                root.stepDiffCache = ({});
-                root.stepDiffRequests = ({});
-                root.selectedSession = "";
-                root.transcript = [];
-                root.conversationRequestId = "";
-                root.conversationOlderRequestId = "";
-                root.conversationHasOlder = false;
-                root.fileList = [];
-                root.selectedJob = "";
-                conversationView.resetLive();
+                root.clearDeletedTicket(data.ticket);
                 root.statusMessage = data.key + " permanently deleted.";
                 root.refresh();
             }
@@ -1088,10 +1102,8 @@ ApplicationWindow {
                 var pmText = data.project_manager_status === "off" ? "Project Manager remains Off."
                     : (data.project_manager_status === "paused" ? "Project Manager paused." : "Project Manager running.");
                 root.statusMessage = verb + data.tickets + " ticket(s). " + pmText;
-                if (data.errors && data.errors.length) {
-                    errorText.text = "Some executions could not be updated:\n" + data.errors.join("\n");
-                    errorDialog.open();
-                }
+                if (data.errors && data.errors.length)
+                    root.statusMessage += " Some executions could not be updated. " + data.errors.join(" ");
             }
             else if (action === "pm_delete_message" || action === "pm_clear_conversation") {
                 root.statusMessage = action === "pm_clear_conversation"
@@ -3539,7 +3551,7 @@ ApplicationWindow {
         contentItem: ColumnLayout { Text { text: "Choose a new output path. Existing files are never overwritten. Backups require an idle engine and a clean original checkout."; color: root.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true } Input { id: pathField; dark: root.dark; Layout.fillWidth: true } }
         onAccepted: root.request(operation, {ticket: root.selectedTicket, path: pathField.text})
     }
-    Dialog { id: errorDialog; anchors.centerIn: parent; width: Math.min(680, root.width - 80); modal: true; title: "Action needs attention"; standardButtons: Dialog.Ok; contentItem: Text { id: errorText; color: root.ink; wrapMode: Text.WrapAnywhere; font.pixelSize: 14 } }
+    Dialog { id: fatalDialog; objectName: "engineStoppedDialog"; anchors.centerIn: parent; width: Math.min(680, root.width - 80); modal: true; title: "AgileCode engine stopped"; standardButtons: Dialog.Ok; contentItem: Text { id: fatalText; textFormat: Text.PlainText; color: root.ink; wrapMode: Text.WrapAnywhere; font.pixelSize: 14 } }
     Dialog { id: quitDialog; anchors.centerIn: parent; width: 600; modal: true; title: "Close AgileCode?"; standardButtons: Dialog.Yes | Dialog.No; contentItem: Text { text: "Closing this host stops model requests and owned shells. Completed steps and conversations are retained. Shell environment state will not survive. Interrupted commands are recorded in ticket conversations and may have partial effects."; color: root.ink; wrapMode: Text.WordWrap }
         onAccepted: { root.closingConfirmed = true; root.close(); } }
 }

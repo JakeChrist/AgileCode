@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import queue
 import threading
 from dataclasses import asdict
@@ -12,6 +14,20 @@ from PySide6.QtCore import QObject, Signal, Slot, QTimer
 from agilecode.core.application import Application
 from agilecode.core.types import (Settings, Team, AgileCodeError, NATIVE_TOOL_NAMES,
                                   ModelProfile, ProviderConfig)
+
+
+def desktop_log(global_root):
+    directory = Path(global_root).expanduser() if global_root else Path.home() / ".agilecode"
+    log = logging.Logger(__name__)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(directory / "desktop.log", maxBytes=2_000_000,
+                                      backupCount=1, encoding="utf-8")
+    except OSError:
+        handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    log.addHandler(handler)
+    return log
 
 
 class EngineThread(threading.Thread):
@@ -61,6 +77,7 @@ class Bridge(QObject):
         super().__init__()
         self.outbox=queue.Queue()
         self.worker=EngineThread(project,global_root,initialize,self.outbox)
+        self.log = desktop_log(global_root)
         self.windows=[];self.dark=True
         self.timer=QTimer(self);self.timer.setInterval(40);self.timer.timeout.connect(self._poll);self.timer.start()
         self.worker.start()
@@ -266,10 +283,17 @@ class Bridge(QObject):
 
             flush_deltas()
             if kind=="ready":self.ready.emit(json.dumps(value))
-            elif kind=="fatal":self.fatal.emit(value)
+            elif kind=="fatal":
+                self.log.critical("%s | engine stopped | %s", self.worker.project, value)
+                self.fatal.emit(value)
             elif kind=="event":self.event.emit(json.dumps(value,ensure_ascii=False))
             elif kind=="response":
                 identity,action,envelope=value
+                if not envelope["ok"]:
+                    self.log.error("%s | %s | %s", self.worker.project, action, envelope["error"])
+                elif action in {"pause_all", "resume_all"}:
+                    for error in envelope["data"].get("errors", []):
+                        self.log.error("%s | %s | %s", self.worker.project, action, error)
                 if envelope["ok"] and action in {"snapshot","settings","reset_settings"}:
                     settings = envelope["data"].get("settings",envelope["data"])
                     self.dark = settings.get("theme","dark") == "dark"
@@ -312,4 +336,6 @@ class Bridge(QObject):
     def close(self):
         self.timer.stop()
         self.worker.stop()
+        for handler in self.log.handlers:
+            handler.close()
         for window in self.windows:window.close()

@@ -29,8 +29,10 @@ class HeldRead(Tool):
         self.release = asyncio.Event()
         self.cancelled = asyncio.Event()
         self.finished = False
+        self.calls = 0
 
     async def execute(self, args, execution_id):
+        self.calls += 1
         self.entered.set()
         try:
             await self.release.wait()
@@ -531,7 +533,7 @@ async def test_pm_control_signals_interrupt_before_slow_state_persistence(
 
 
 @pytest.mark.parametrize("role", ["pm", "discussion", "ticket"])
-async def test_uncertain_tool_blocks_continuation_but_retires_every_unstarted_sibling(
+async def test_uncertain_tool_only_allows_pm_to_continue_and_retires_unstarted_siblings(
         repository, tmp_path, monkeypatch, role):
     harness = await start_role(repository, tmp_path, monkeypatch, role, uncertain=True)
     correction = None
@@ -539,7 +541,14 @@ async def test_uncertain_tool_blocks_continuation_but_retires_every_unstarted_si
         correction = asyncio.create_task(send_correction(harness, 0))
         await asyncio.wait_for(asyncio.gather(harness.task, correction, return_exceptions=True), 5)
         assert harness.read.cancelled.is_set()
-        assert harness.mutation.calls == 0 and len(harness.client.calls) == 1
+        assert harness.mutation.calls == 0
+        assert len(harness.client.calls) == (2 if role == "pm" else 1)
+        if role == "pm":
+            assert harness.app.project_manager.state["status"] == "running"
+            request = harness.client.calls[-1]
+            assert any("Correction 0:" in (m.get("content") or "") for m in request)
+            assert any(m.get("tool_call_id") == HeldRead.name and
+                       json.loads(m["content"])["error"]["code"] == "interrupted" for m in request)
         tools = await harness.app.store.query("SELECT * FROM tools WHERE session_id=?", (harness.session,))
         assert {tool["name"] for tool in tools} == {HeldRead.name, ForbiddenMutation.name}
         held = next(tool for tool in tools if tool["name"] == HeldRead.name)
@@ -553,6 +562,52 @@ async def test_uncertain_tool_blocks_continuation_but_retires_every_unstarted_si
         harness.read.release.set()
         await harness.app.close()
         await asyncio.gather(harness.task, *([correction] if correction else []), return_exceptions=True)
+
+
+@pytest.mark.parametrize("mode", ["restricted", "fully_automated"])
+@pytest.mark.parametrize("missing_result", [False, True])
+async def test_pm_resume_past_interrupted_tool_can_issue_new_calls(
+        repository, tmp_path, monkeypatch, mode, missing_result):
+    harness = await start_role(repository, tmp_path, monkeypatch, "pm", uncertain=True)
+    pm, store = harness.app.project_manager, harness.app.store
+    try:
+        await pm.pause()
+        await asyncio.gather(harness.task, return_exceptions=True)
+        old = await store.one("SELECT * FROM tools WHERE name=?", (HeldRead.name,))
+        assert old["status"] == "unknown"
+        if missing_result:
+            # Model an exit after tool entry but before recording its result.
+            await store.execute("DELETE FROM messages WHERE request_id=? AND json_extract(body,'$.tool_call_id')=?",
+                                (old["request_id"], old["call_id"]))
+            await store.execute("DELETE FROM operations WHERE id=?", ("conversation-result:" + old["id"],))
+            await store.update("tools", old["id"], status="running", result=None, finished=None)
+        await pm._change_state({"current_activity": "Error: An earlier tool has an uncertain outcome."})
+        pm.settings.mode = mode
+        harness.read.release.set()
+        requests = []
+
+        async def inspect(profile, messages, tools, on_delta):
+            requests.append(messages)
+            if len(requests) == 1:
+                return Turn({"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "fresh", "type": "function", "function": {"name": HeldRead.name, "arguments": "{}"}}
+                ]}, "contract-model", None, "tool_calls")
+            return Turn({"role": "assistant", "content": "Checked."}, "contract-model", None, "stop")
+
+        monkeypatch.setattr(harness.client, "stream", inspect)
+        await pm.resume()
+        async with asyncio.timeout(5):
+            while pm.state["current_activity"] != "Monitoring project":
+                await asyncio.sleep(0.01)
+        assert pm.state["status"] == "running"
+        assert len(requests) == 2 and harness.mutation.calls == 0
+        assert harness.read.calls == 2  # Interrupted call and one fresh inspection.
+        assert (await store.get("tools", old["id"]))["status"] == "unknown"
+        assert (await store.one("SELECT status FROM tools WHERE call_id='fresh'"))["status"] == "completed"
+        assert sum(m.get("tool_call_id") == old["call_id"] for m in requests[-1]) == 1
+    finally:
+        harness.read.release.set()
+        await harness.app.close()
 
 
 @pytest.mark.parametrize("role,control", [
