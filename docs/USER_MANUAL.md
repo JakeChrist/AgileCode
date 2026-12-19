@@ -112,7 +112,7 @@ For LM Studio, load an appropriate model and start its local server before runni
 
 Open **Settings & tools**, enter the base URL and save it. Use **List models** to inspect the saved endpoint. Choose its exact identifier and save again. A blank model field is resolved only if `/models` returns exactly one identifier. Some servers list several available models rather than only the one loaded; AgileCode deliberately does not guess between them.
 
-All ordinary team members use the runtime active profile. Changing it affects newly started step attempts. An attempt already in progress keeps its recorded model/profile, and the timeline preserves which model it used. A member's optional `model_override` selects another configured profile by ID.
+Tickets follow the current default provider on each model request, including when resuming an interrupted step. An explicit selection in **Edit ticket → Provider** takes precedence until you select **Default** again. You can change that selection or edit the provider's model while the ticket is in progress. A request already streaming can finish. The next request uses the new settings and the existing conversation.
 
 ## Context and authentication
 
@@ -276,11 +276,11 @@ Completed legacy conversation-only analysis is retained honestly: no report is i
 
 For a clean, non-fast-forward merge, configured verification/review stages run against the combined tree. An analysis process without those explicit gates uses the clean Git merge result and the existing automatic/manual integration permission; it does not replay its analysis. Conflicts without configured validation stages remain blocked for review.
 
-## Frozen runs and model overrides
+## Run definitions and provider selection
 
 Starting a ticket snapshots the complete team/process and ticket definition. Editing a global bundle does not rewrite an active run. Future runs use the revised definition.
 
-Normally `model_override` is null, meaning the active runtime profile. A deliberate override is a profile ID, not a separate copy of URL/key/model configuration. Missing profile IDs cause a clear error; they do not silently switch models.
+Provider selection stays live. An older run's saved default, a previous attempt's model and legacy member `model_override` values cannot override the current ticket selection. Each request records the model it used.
 
 # 9. Control autonomy, questions and interruption
 

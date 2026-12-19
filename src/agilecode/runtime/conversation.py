@@ -51,6 +51,11 @@ class ConversationConfig:
         "information needed to continue. Summarize verbose tool results rather than reproducing "
         "them in full. Do not invent details. Return only the summary."
     )
+    profile_per_request: bool = False
+
+
+class ProfileChanged(Exception):
+    """Rebuild the pending request using the new model's context window."""
 
 
 class InputChanged(Exception):
@@ -367,7 +372,7 @@ class ConversationEngine:
             await self._check(config)
             await invoke(config.validate)
             await invoke(config.on_admit)
-            profile = await invoke(config.profile)
+            profile = None if config.profile_per_request else await invoke(config.profile)
             await invoke(config.initialize)
             context_rejections = 0
             overflow_error = None
@@ -397,6 +402,12 @@ class ConversationEngine:
                 current = await records.state(self.store, session)
                 control_revision = current.get("control_revision", 0)
                 schemas = manager.schemas()
+                if config.profile_per_request:
+                    current_profile = await invoke(config.profile)
+                    if current_profile != profile:
+                        profile = current_profile
+                        context_rejections = 0
+                        retry_view = None
                 if retry_view is not None:
                     history = retry_view
                 prepared = None
@@ -413,6 +424,10 @@ class ConversationEngine:
                     response = await self.generate_and_record(
                         config, profile, prepared, schemas, version, control_revision,
                         budget=budget)
+                except ProfileChanged:
+                    # The failing request used a different model. Keep the
+                    # conversation, but recompute its budget and wire messages.
+                    continue
                 except InputChanged:
                     unfinished = []
                     context_rejections = 0
@@ -711,6 +726,9 @@ class ConversationEngine:
         failures = 0
         while True:
             await self._check(config)
+            if config.profile_per_request and (failures or purpose == "context_preparation" or (budget or {}).get("compacted")):
+                if await invoke(config.profile) != profile:
+                    raise ProfileChanged
             try:
                 result = await self._generate_once(
                     config, profile, messages, schemas, version, control_revision,

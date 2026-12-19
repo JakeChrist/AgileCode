@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -126,7 +125,8 @@ class AgentRunner:
                 if run["state"] == "running" and (run["error"] or "").startswith("Provider temporarily unavailable;"):
                     await self.store.update("runs", run["id"], error=None, updated=now())
                     self.events.emit(Event("RunChanged", context.ticket["id"], run["id"], data={"message": "Provider connection restored."}))
-        return ConversationConfig(session, profile=lambda: profile, tools=lambda: manager,
+        return ConversationConfig(session, profile=profile if callable(profile) else lambda: profile,
+            profile_per_request=callable(profile), tools=lambda: manager,
             initialize=initialize, request_view=view, check=control.check, emit=emit,
             after_generation=restored, tag=context.run["id"], mixed_control_names=frozenset({"finish_step", "ask_user"}),
             continuation="Your step is not complete until finish_step returns an accepted structured result. Use native tool calling, or ask_user for missing intent.")
@@ -171,21 +171,19 @@ class ProcessRunner:
                 output[step_id] = StepResult.model_validate_json(attempt["result"])
         return output
 
+    async def _ticket_provider(self, ticket_id: str) -> ProviderConfig:
+        # Only the current ticket selection overrides the live default. Old run
+        # snapshots and attempt profiles are historical, never routing inputs.
+        ticket = await self.store.one("SELECT provider_id FROM tickets WHERE id=?", (ticket_id,))
+        return self.provider(ticket["provider_id"])
+
     async def new_attempt(self, run: dict, team: Team, process: Process, step: Step,
                           phase="development", extra=None, workspace: Path | None = None,
                           ) -> tuple[dict, StepContext, ModelProfile]:
         member = team.member(step.team_member_id)
         snapshot = decode(run["snapshot"])
         ticket = snapshot["ticket"]
-        provider_id = snapshot.get("ticket_provider_id") or member.model_override or snapshot.get("provider_id")
-        try:
-            provider = self.provider(provider_id)
-        except AgileCodeError as exc:
-            if member.model_override:
-                raise AgileCodeError(
-                    f"Member {member.name} overrides missing provider {member.model_override!r}; no fallback was substituted."
-                ) from exc
-            raise
+        provider = await self._ticket_provider(ticket["id"])
         # Provider resolution belongs to the registered shared conversation,
         # not the process boundary before a session exists.
         profile = provider.profile
@@ -358,12 +356,22 @@ class ProcessRunner:
 
     async def execute_step(self, step: Step, ctx: StepContext) -> StepResult:
         runtime: Runtime = ctx.extra.pop("_runtime")
+        saved = decode(ctx.attempt["context"])
+
+        async def current_profile():
+            provider = await self._ticket_provider(ctx.ticket["id"])
+            profile = await self.client.resolve(provider.profile)
+            # Record the latest selection for display. Each request keeps its
+            # own model/profile, even when a step spans multiple providers.
+            model = profile.model_dump_json()
+            if model != ctx.attempt["model"] or saved.get("requested_provider") != provider.id:
+                saved.update(requested_provider=provider.id, requested_profile=provider.id)
+                context = encode(saved)
+                await self.store.update("attempts", ctx.attempt["id"], model=model, context=context)
+                ctx.attempt.update(model=model, context=context)
+            return profile
+
         async def prepare():
-            profile_data = json.loads(ctx.attempt["model"])
-            profile_data.pop("context_window", None)
-            profile = await self.client.resolve(ModelProfile.model_validate(profile_data))
-            await self.store.update("attempts", ctx.attempt["id"], model=profile.model_dump_json())
-            ctx.attempt["model"] = profile.model_dump_json()
             await runtime.mcp.discover()
             async def wait(tool_id, kind, prompt, binding):
                 return await self.wait(ctx, runtime, tool_id, kind, prompt, binding)
@@ -384,7 +392,7 @@ class ProcessRunner:
                 prompt += "\n\nMCP DISCOVERY ERRORS (native tools remain available):\n" + encode(runtime.mcp.errors)
             if self.settings().verification_commands and step.kind == "verify":
                 prompt += "\n\nREQUIRED VERIFICATION COMMANDS (run each using run_command):\n" + "\n".join(self.settings().verification_commands)
-            return manager, profile, prompt, initial_history
+            return manager, current_profile, prompt, initial_history
         return await self.agent.run(ctx, None, None, runtime.control, "", prepare=prepare)
 
     async def run(self, runtime: Runtime) -> None:

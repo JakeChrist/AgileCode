@@ -137,7 +137,7 @@ Provider configuration
 
 Language-model connections are managed through the global Provider Pool.
 
-Each provider instance defines an endpoint and model configuration. A default provider can be selected, and individual tickets or team members can use other configured instances.
+Each provider instance defines an endpoint and model configuration. Tickets use the current default on every request unless the ticket has an explicit provider selection. To change models during a step, change the default or use **Edit ticket → Provider**. The next request picks up the change, including after an interruption.
 
 Common local endpoints include:
 

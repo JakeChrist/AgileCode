@@ -3282,21 +3282,19 @@ ApplicationWindow {
         onAccepted: if (root.selectedDiscussion.id) root.request("discussion_rename", {discussion: root.selectedDiscussion.id, title: discussionRenameText.text})
     }
     Dialog {
-        id: editTicketDialog; anchors.centerIn: parent; width: 650; modal: true; title: "Edit ticket"
+        id: editTicketDialog; objectName: "editTicketDialog"; anchors.centerIn: parent; width: 650; modal: true; title: "Edit ticket"
         standardButtons: Dialog.Save | Dialog.Cancel
         contentItem: ColumnLayout {
             Input { id: editTitle; dark: root.dark; Layout.fillWidth: true }
             Input { id: editEpicId; dark: root.dark; Layout.fillWidth: true; placeholderText: "Epic ID (optional)" }
-            RowLayout { Layout.fillWidth: true; Text { text: "Provider"; color: root.muted; Layout.preferredWidth: 100 } ComboBox { id: editProvider; Layout.fillWidth: true; model: root.providerChoiceLabels(); enabled: !!root.detail.ticket && root.detail.ticket.state !== "In Progress" } }
+            RowLayout { Layout.fillWidth: true; Text { text: "Provider"; color: root.muted; Layout.preferredWidth: 100 } ComboBox { id: editProvider; objectName: "editProvider"; Layout.fillWidth: true; model: root.providerChoiceLabels() } }
             ScrollView { Layout.fillWidth: true; Layout.preferredHeight: 250; TextArea { id: editDescription; color: root.ink; textFormat: TextEdit.PlainText; wrapMode: TextEdit.Wrap; selectByMouse: true; readOnly: !!root.detail.ticket && root.detail.ticket.state === "In Progress" } }
         }
         onAccepted: {
             var data = {ticket: root.selectedTicket, revision: root.detail.ticket.revision, title: editTitle.text, epic_id: editEpicId.text.trim()};
-            if (root.detail.ticket.state !== "In Progress") {
+            if (root.detail.ticket.state !== "In Progress")
                 data.description = editDescription.text;
-                data.provider_id = root.providerChoiceId(editProvider.currentIndex);
-
-            }
+            data.provider_id = root.providerChoiceId(editProvider.currentIndex);
             root.request("edit_ticket", data);
         }
     }

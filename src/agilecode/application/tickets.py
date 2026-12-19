@@ -317,8 +317,8 @@ class TicketOperations:
             changes['title'] = validate_title(changes['title'])
         if 'description' in changes and not isinstance(changes['description'], str):
             raise AgileCodeError('Description must be text.')
-        if ticket["state"] == "In Progress" and changes.keys() & {"description", "team_ref", "process_id", "provider_id"}:
-            raise AgileCodeError("Ticket/process/provider inputs are frozen during execution. Cancel and start a revised run to change them.")
+        if ticket["state"] == "In Progress" and changes.keys() & {"description", "team_ref", "process_id"}:
+            raise AgileCodeError("Ticket description, team and process are frozen during execution. Cancel and start a revised run to change them.")
         team = await self.config.get_team(changes.get("team_ref",ticket["team_ref"]))
         if "provider_id" in changes and changes["provider_id"] is not None:
             self.config.get_provider(changes["provider_id"])
@@ -335,8 +335,8 @@ class TicketOperations:
 
         def edit(c):
             current = c.execute('SELECT * FROM tickets WHERE id=?', (ticket['id'],)).fetchone()
-            if current['state'] == 'In Progress' and changes.keys() & {'description', 'team_ref', 'process_id', 'provider_id'}:
-                raise AgileCodeError('Ticket/process/provider inputs are frozen during execution. Cancel and start a revised run to change them.')
+            if current['state'] == 'In Progress' and changes.keys() & {'description', 'team_ref', 'process_id'}:
+                raise AgileCodeError('Ticket description, team and process are frozen during execution. Cancel and start a revised run to change them.')
             fields = dict(changes)
             # Existing runs use the ticket key in persistent Git branch/worktree
             # paths. Epic membership remains editable, but only never-run tickets

@@ -70,7 +70,9 @@ class ArchiveTicketArgs(TicketArgs):
 
 
 class StartTicketArgs(TicketArgs):
-    provider_id: str | None = None
+    provider_id: str | None = Field(default=None, description=(
+        "Omit unless the user explicitly requested a provider for this ticket. "
+        "Never copy the current default into the ticket."))
 
 
 class ListTicketsArgs(DataModel):
@@ -128,7 +130,9 @@ class CreateTicketArgs(DataModel):
         description="Required: explicitly select the appropriate process belonging to the chosen team.",
     )
     parent_id: str | None = None
-    provider_id: str | None = None
+    provider_id: str | None = Field(default=None, description=(
+        "Omit unless the user explicitly requested a provider for this ticket. "
+        "Never copy the current default into the ticket."))
     epic_id: str | None = None
     priority: int = 0
 
@@ -147,7 +151,9 @@ class EditTicketArgs(DataModel):
     description: str | None = Field(default=None)
     team_ref: str | None = None
     process_id: str | None = None
-    provider_id: str | None = None
+    provider_id: str | None = Field(default=None, description=(
+        "Omit unless the user explicitly requested a provider for this ticket. "
+        "Never copy the current default into the ticket."))
     epic_id: str | None = None
     priority: int | None = None
     merge_auto: bool | None = None

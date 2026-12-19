@@ -639,9 +639,9 @@ class ExecutionOperations:
             source_context = await self.discussion.context_for_ticket(ticket_id) if self.discussion else None
             if source_context:
                 ticket_snapshot['source_discussion_context'] = source_context
-            provider = self.config.get_provider(ticket['provider_id'])
+            self.config.get_provider(ticket['provider_id'])
             snapshot = {'ticket':ticket_snapshot, 'team':team.model_dump(mode='json'), 'process_id':ticket['process_id'],
-                        'ticket_provider_id':ticket['provider_id'], 'provider_id':provider.id, 'dirty_base_acknowledged':allow_dirty_base}
+                        'dirty_base_acknowledged':allow_dirty_base}
             run = dict(id=identity,ticket_id=ticket_id,snapshot=encode(snapshot),state='provisioning',step_index=0,outputs='{}',
                        corrections=0,correction=None,workspace=str(path),branch=ticket_branch,base_branch=branch,base_oid=base,
                        final_oid=None,final_tree=None,error=None,created=now(),updated=now(),board_transition_id=ticket['board_transition_id'])
