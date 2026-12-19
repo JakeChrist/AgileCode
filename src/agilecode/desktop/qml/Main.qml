@@ -793,8 +793,6 @@ ApplicationWindow {
         onTriggered: {
             if (!root.generationRateRequestId)
                 root.generationRateRequestId = root.request("generation_rate");
-            else
-                root.generationRate = ({tokens_per_second: null, active: 0});
         }
     }
     Timer { interval: 3000; running: root.engineReady; repeat: true; onTriggered: { if (root.selectedTicket && inspector.opened) root.request("detail", {ticket: root.selectedTicket}); } }
