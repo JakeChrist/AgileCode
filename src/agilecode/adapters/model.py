@@ -12,6 +12,7 @@ from urllib.parse import quote
 import httpx
 from openai import AsyncOpenAI, APIConnectionError, APIError, APIStatusError, Omit
 from agilecode.core.types import AgileCodeError, ModelProfile
+from agilecode.adapters.lmstudio_timings import LMStudioTimings
 from agilecode.adapters.generation_rate import GenerationRate, combined_generation_rate
 
 
@@ -162,6 +163,8 @@ class OpenAICompatibleClient:
         self._context_windows: dict[tuple[str, str, str | None], int] = {}
         self._context_window_tasks: dict[tuple[str, str, str | None], asyncio.Task[int]] = {}
         self._generation_rates: set[GenerationRate] = set()
+        self._lmstudio_models = set()
+        self._timings = {}
         self._llamacpp_models = set()
 
     @staticmethod
@@ -277,6 +280,7 @@ class OpenAICompatibleClient:
         key = self._context_key(profile)
         self._context_windows.pop(key, None)
         self._llamacpp_models.discard(key)
+        self._lmstudio_models.discard(key)
 
     async def _discover_context_window(self, profile: ModelProfile) -> int:
         """Ask the provider for the effective context capacity of the selected loaded model."""
@@ -324,6 +328,7 @@ class OpenAICompatibleClient:
                             continue
                         value = self._context_value((instance.get("config") or {}).get("context_length"))
                         if value is not None:
+                            self._lmstudio_models.add(self._context_key(profile))
                             return value
                 for model in models:
                     if not isinstance(model, dict) or model.get("key") != profile.model:
@@ -336,6 +341,7 @@ class OpenAICompatibleClient:
                         if value is not None
                     }
                     if len(lengths) == 1:
+                        self._lmstudio_models.add(self._context_key(profile))
                         return next(iter(lengths))
 
         # llama.cpp reports the active server context in /props. In router mode,
@@ -410,14 +416,23 @@ class OpenAICompatibleClient:
         timeout = httpx.Timeout(profile.timeout_seconds, read=None)
         assembler = StreamAssembler()
         options = dict(profile.request_options)
-        if profile.model and self._context_key(profile) in self._llamacpp_models:
+        key = self._context_key(profile) if profile.model else None
+        if key in self._llamacpp_models:
             options["timings_per_token"] = True
         stream_options = options.pop("stream_options", {}) or {}
         if not isinstance(stream_options, dict):
             raise ModelError("stream_options must be an object.")
         stream_options = {**stream_options, "include_usage": True}
         received = False
-        meter = GenerationRate()
+
+        timings = None
+        if key in self._lmstudio_models:
+            if key not in self._timings:
+                self._timings[key] = LMStudioTimings(
+                    self._provider_root(profile.base_url), profile.model, profile.api_key_env
+                )
+            timings = self._timings[key]
+        meter = GenerationRate(timings=timings)
         self._generation_rates.add(meter)
         try:
             async with sdk.chat.completions.with_streaming_response.create(
@@ -493,6 +508,9 @@ class OpenAICompatibleClient:
             ) from None
         finally:
             self._generation_rates.discard(meter)
+            if timings is not None and not any(m.timings is timings for m in self._generation_rates):
+                self._timings.pop(key, None)
+                await timings.close()
 
     async def close(self):
         tasks = list(self._context_window_tasks.values())
@@ -503,4 +521,8 @@ class OpenAICompatibleClient:
         self._context_window_tasks.clear()
         self._context_windows.clear()
         self._llamacpp_models.clear()
+        self._lmstudio_models.clear()
+        for timings in list(self._timings.values()):
+            await timings.close()
+        self._timings.clear()
         await self.http.aclose()

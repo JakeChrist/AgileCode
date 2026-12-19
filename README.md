@@ -210,5 +210,12 @@ If the provider does not return usage, compression is driven by explicit
 context-overflow responses rather than estimates.
 
 Generation speed uses actual streamed provider counters or timing statistics.
-The board reports unavailable when the provider does not expose live statistics
-for the active requests. It never converts text length into tokens.
+If the chat stream lacks live measurements, the board can request LM Studio's
+`/diagnostics` WebSocket stream while generating. This server-wide stream can
+include other requests. AgileCode discards unrelated events and keeps only
+the selected model's live llama.cpp slot timings (`tg_3s`) in memory. It reads
+no log files. The first timing may take several seconds. Other clients using
+the same model can make slot attribution ambiguous because LM Studio does
+not provide a chat request ID in these events. The board reports unavailable
+when the slot count differs from the number of generating requests or live
+statistics are missing. Prompt processing is excluded.
